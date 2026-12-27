@@ -1,0 +1,59 @@
+#pragma once
+
+#include "metal/CommandGraph.hpp"
+#include "ops/LaneTable.hpp"
+#include "ops/PagedAttention.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string>
+
+namespace splash::test {
+
+// Stores staged keys [KV head][row][dimension] and values [KV head][dimension][row], each sequence's after the one
+// before it, for tests whose K/V are no projection's.
+inline void addStagedStore(metal::CommandGraph &graph, SplashKvLayer layer, const metal::MetalBuffer &keys,
+                           const metal::MetalBuffer &values, const ops::LaneTable &pageTables,
+                           std::span<const kv::ChunkedPrefillParams> sequences, const ops::AttentionRows &rows,
+                           kv::Layout layout) {
+  if (sequences.empty() || !pageTables || sequences.size() != pageTables->size())
+    throw std::invalid_argument("a staged store takes a page table per sequence");
+  // As the path commit's.
+  const std::string suffix = layout.valuesTokenMajor        ? "_kv2_vt"
+                             : layout.headDimension == 128 ? (layout.kvHeads == 2 ? "_kv2_d128" : "_kv4_d128")
+                             : layout.kvHeads == 2         ? "_kv2_g8"
+                                                           : "";
+  kv::AttentionParams params{.sequences = static_cast<uint32_t>(sequences.size()),
+                             .first_sequence = 0,
+                             .rows = rows.rows,
+                             .trees = 0,
+                             .last_rows = 0,
+                             .kv = layer,
+                             .sequence = {},
+                             .tile_sequence = {}};
+  uint32_t stageRow = 0, mostRows = 0;
+  for (size_t s = 0; s < sequences.size(); ++s) {
+    const kv::ChunkedPrefillParams &chunk = sequences[s];
+    params.sequence[s] = {.committed_tokens = chunk.committed_tokens,
+                          .row_bound = chunk.chunk_tokens,
+                          .layout_row = 0,
+                          .stage_row = stageRow,
+                          .chunk_stride = chunk.chunk_stride,
+                          .page_table_entries = chunk.page_table_entries,
+                          .split_count = 0,
+                          .first_tile = 0,
+                          .first_slot = 0,
+                          .block_stride = 0,
+                          .block_list = 0};
+    stageRow += layout.kvHeads * chunk.chunk_stride;
+    mostRows = std::max(mostRows, chunk.chunk_tokens);
+  }
+  graph.add("test_staged_kv_store_" + std::string(kv::formatFacts(layout.format)->kernelPrefix) + suffix,
+            {rows.layout, keys, values}, params, {layout.kvHeads, mostRows, sequences.size()},
+            {layout.headDimension, 1, 1});
+  graph.addresses(pageTables);
+}
+
+} // namespace splash::test

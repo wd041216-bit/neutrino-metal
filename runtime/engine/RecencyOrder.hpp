@@ -1,0 +1,87 @@
+#pragma once
+
+#include "engine/CacheRecency.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <utility>
+
+namespace splash::engine {
+
+// A node is allocated once, so that linking and unlinking under memory pressure never allocate.
+class RecencyOrder final {
+public:
+  class Node final {
+  private:
+    friend class RecencyOrder;
+    [[nodiscard]] bool linked() const noexcept { return owner_ != nullptr; }
+
+    std::set<std::pair<uint64_t, uint64_t>>::node_type handle_;
+    std::pair<uint64_t, uint64_t> key_{};
+    RecencyOrder *owner_ = nullptr;
+  };
+
+  // The only operation that allocates.
+  [[nodiscard]] static Node allocate() {
+    std::set<std::pair<uint64_t, uint64_t>> scratch;
+    Node node;
+    node.handle_ = scratch.extract(scratch.emplace(0, 0).first);
+    return node;
+  }
+
+  void link(Node &node, uint64_t lastUsed, uint64_t id) noexcept {
+    if (node.linked() || node.handle_.empty())
+      std::terminate();
+    node.handle_.value() = {lastUsed, id};
+    if (!order_.insert(std::move(node.handle_)).inserted)
+      std::terminate();
+    node.key_ = {lastUsed, id};
+    node.owner_ = this;
+  }
+
+  static void unlink(Node &node) noexcept {
+    if (!node.linked())
+      return;
+    node.handle_ = node.owner_->order_.extract(node.key_);
+    if (node.handle_.empty())
+      std::terminate();
+    node.owner_ = nullptr;
+  }
+
+  [[nodiscard]] std::optional<CacheEvictionCandidate> oldest() const noexcept {
+    if (order_.empty())
+      return std::nullopt;
+    return CacheEvictionCandidate{order_.begin()->second, order_.begin()->first};
+  }
+
+  [[nodiscard]] std::optional<CacheEvictionCandidate>
+  next(const CacheEvictionCandidate &after) const noexcept {
+    auto position = order_.upper_bound({after.lastUsed, after.id});
+    if (position == order_.end())
+      return std::nullopt;
+    return CacheEvictionCandidate{position->second, position->first};
+  }
+
+  [[nodiscard]] std::optional<CacheEvictionCandidate> newest() const noexcept {
+    if (order_.empty())
+      return std::nullopt;
+    return CacheEvictionCandidate{order_.rbegin()->second, order_.rbegin()->first};
+  }
+
+  [[nodiscard]] std::optional<CacheEvictionCandidate>
+  previous(const CacheEvictionCandidate &before) const noexcept {
+    auto position = order_.lower_bound({before.lastUsed, before.id});
+    if (position == order_.begin())
+      return std::nullopt;
+    --position;
+    return CacheEvictionCandidate{position->second, position->first};
+  }
+
+  [[nodiscard]] size_t size() const noexcept { return order_.size(); }
+
+private:
+  std::set<std::pair<uint64_t, uint64_t>> order_;
+};
+
+} // namespace splash::engine

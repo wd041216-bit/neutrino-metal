@@ -1,0 +1,26 @@
+neutrino-metal
+Copyright 2026 neutrino-metal contributors
+
+This product includes software licensed under the Apache License, Version 2.0:
+
+1. Splash (PR #1489, commit 35bb5db3f2b64168af91e421315cabcb9c434064)
+   Apache License 2.0 — see LICENSE and THIRD_PARTY_NOTICES.
+   Portions of runtime/, server/, install/, dev/tools/, dev/benchmarks/, and
+   dev/tests/engine/ were extracted from Splash PR #1489 and pruned to retain
+   only the Neutrino-2 / FV51 / Inkling-2-Mini / Inkling Vision / DFlash2 path.
+
+2. Modifications in neutrino-metal:
+   - Standalone build system compiling a Neutrino-only Metal 4 metallib
+     (neutrino.metallib), stripping unrelated model families and ANE shaders.
+   - Cross-engine numerical parity verifier (neutrino-greedy,
+     benchmarks/parity_vs_fermion.py) and profiling harness.
+   - Metal 4 mpp::tensor_ops::matmul2d (MPP) prefill, verify, and
+     expert-bucketed grouped MoE kernels for FV51MAC1 weights
+     (runtime/metal/kernels/shared/fv51_mpp.metal).
+
+3. Model weights notice:
+   This repository does NOT include, distribute, or bundle any model weights,
+   tokenizers, draft checkpoints, or vision tower weights. Users supply their
+   own locally downloaded weights at runtime. Neutrino-2 weights are governed
+   by the Fermion Community License 1.1; Inkling-2-Mini vision tower weights
+   are governed by the Apache License 2.0.
