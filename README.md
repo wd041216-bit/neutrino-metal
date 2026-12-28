@@ -78,10 +78,11 @@ python3 dev/tests/test_adaptive_vision.py
   --port 8088 \
   --kv-format q4rot \
   --vision-budget auto \
+  --verify-rows auto \
   --max-context 65536
 ```
 
-`bin/neutrino-serve` binds strictly to `127.0.0.1:8088` by default and refuses port `8000` so it never collides with an existing Fermion service.
+`bin/neutrino-serve` binds strictly to `127.0.0.1:8088` by default, enables DFlash2 speculative decoding by default (`--verify-rows auto`, overridable to `all` to verify 8 drafted rows per cycle), and refuses port `8000` so it never collides with an existing Fermion service. `neutrino-greedy` also defaults to DFlash2 speculative decoding (`--step-rows auto`; pass `--step-rows 1` for raw M=1 measurements).
 
 ## Benchmarks & Tuning Flags
 

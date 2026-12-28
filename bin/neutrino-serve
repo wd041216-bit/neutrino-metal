@@ -9,6 +9,7 @@ HOST="127.0.0.1"
 PORT="8088"
 KV_FORMAT="int8"
 VISION_BUDGET="auto"
+VERIFY_ROWS="auto"
 MAX_CONTEXT="65536"
 MODEL_ROOT=""
 MODEL_ID="FermionResearch/Neutrino-2"
@@ -21,6 +22,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="$2"; shift 2 ;;
     --kv-format) KV_FORMAT="$2"; shift 2 ;;
     --vision-budget) VISION_BUDGET="$2"; shift 2 ;;
+    --verify-rows) VERIFY_ROWS="$2"; shift 2 ;;
     --max-context) MAX_CONTEXT="$2"; shift 2 ;;
     --model) MODEL_ID="$2"; shift 2 ;;
     --served-model-name) SERVED_NAME="$2"; shift 2 ;;
@@ -30,7 +32,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$MODEL_ROOT" ]]; then
-  echo "usage: bin/neutrino-serve --model-root PATH [--port 8088] [--kv-format int8|q4rot] [--vision-budget auto|fixed] [--max-context 65536] [extra server args...]" >&2
+  echo "usage: bin/neutrino-serve --model-root PATH [--port 8088] [--kv-format int8|q4rot] [--vision-budget auto|fixed] [--verify-rows auto|all] [--max-context 65536] [extra server args...]" >&2
   exit 2
 fi
 
@@ -64,6 +66,7 @@ exec "$PY" -u -m server.server "$MODEL_ROOT" \
   --port "$PORT" \
   --kv-format "$KV_FORMAT" \
   --vision-budget "$VISION_BUDGET" \
+  --verify-rows "$VERIFY_ROWS" \
   --max-context "$MAX_CONTEXT" \
   --no-webui \
   --max-cache-disk 0 \

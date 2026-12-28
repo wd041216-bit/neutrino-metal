@@ -2,7 +2,7 @@
 //
 // Usage:
 //   neutrino-greedy METALLIB MODEL_ROOT --prompt FILE --max-new-tokens N
-//                   [--kv-format int8] [--step-rows 1] [--prefill-only]
+//                   [--kv-format int8] [--step-rows auto|1] [--prefill-only]
 
 #include "engine/MemoryGovernor.hpp"
 #include "engine/Types.hpp"
@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
     try {
       if (argc < 3) {
         std::cerr << "usage: neutrino-greedy METALLIB MODEL_ROOT --prompt FILE "
-                     "[--max-new-tokens N] [--kv-format int8] [--step-rows 1] [--prefill-only]\n";
+                     "[--max-new-tokens N] [--kv-format int8] [--step-rows auto|1] [--prefill-only]\n";
         return 2;
       }
       const std::filesystem::path metallib(argv[1]);
@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
       std::filesystem::path promptPath;
       uint32_t maxNewTokens = 16;
       kv::Format format = kv::Format::Int8;
-      std::optional<uint32_t> stepRows = 1;
+      std::optional<uint32_t> stepRows;
       bool prefillOnly = false;
       bool warm = true;
 
