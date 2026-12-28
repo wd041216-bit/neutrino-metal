@@ -1,0 +1,14 @@
+build/
+.venv/
+*.weights
+*.safetensors
+*.gguf
+*.metallib
+*.air
+*.o
+*.d
+*.a
+__pycache__/
+*.pyc
+.DS_Store
+benchmarks/results/*.local.*

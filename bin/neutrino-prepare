@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+PY=""
+for cand in \
+  "${NEUTRINO_PYTHON:-}" \
+  "$ROOT/.venv/bin/python" \
+  "$(command -v python3 || true)" \
+  "$(command -v python || true)"; do
+  if [[ -n "$cand" && -x "$cand" ]] && "$cand" -c "import tokenizers, PIL, numpy, jinja2" >/dev/null 2>&1; then
+    PY="$cand"
+    break
+  fi
+done
+if [[ -z "$PY" ]]; then
+  echo "error: no Python with tokenizers, PIL, numpy, jinja2 found (set NEUTRINO_PYTHON)" >&2
+  exit 1
+fi
+
+exec "$PY" "$ROOT/scripts/prepare_vision_bundle.py" --engine-repo "$ROOT" "$@"

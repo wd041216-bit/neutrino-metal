@@ -1,0 +1,2532 @@
+{
+  "vision_profile_ms": {
+    "20x40_800p_200t": 55.38,
+    "20x56_1120p_280t": 76.98,
+    "48x48_2304p_576t": 187.26,
+    "40x60_2400p_600t": 191.12,
+    "64x64_4096p_1024t": 402.35
+  },
+  "servers": {
+    "int8": {
+      "kv_format": "int8",
+      "log": "neutrino_serve_int8.log",
+      "models": {
+        "object": "list",
+        "data": [
+          {
+            "id": "FermionResearch/Neutrino-2",
+            "object": "model",
+            "created": 0,
+            "owned_by": "splash",
+            "max_model_len": 65536,
+            "context_length": 65536,
+            "vision": true,
+            "input_modalities": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "limits": {
+              "request_bytes": 134217728,
+              "images": 1024,
+              "image_bytes": 33554432,
+              "image_source_pixels": 33554432,
+              "image_jpeg_source_pixels": 67108864,
+              "image_aspect": 200,
+              "pdf_bytes": 67108864,
+              "pdf_pages": 64
+            },
+            "reasoning": {
+              "thinks": false,
+              "efforts": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ],
+              "default": null
+            }
+          },
+          {
+            "id": "neutrino-2-metal",
+            "object": "model",
+            "created": 0,
+            "owned_by": "splash",
+            "max_model_len": 65536,
+            "context_length": 65536,
+            "vision": true,
+            "input_modalities": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "limits": {
+              "request_bytes": 134217728,
+              "images": 1024,
+              "image_bytes": 33554432,
+              "image_source_pixels": 33554432,
+              "image_jpeg_source_pixels": 67108864,
+              "image_aspect": 200,
+              "pdf_bytes": 67108864,
+              "pdf_pages": 64
+            },
+            "reasoning": {
+              "thinks": false,
+              "efforts": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ],
+              "default": null
+            },
+            "root": "FermionResearch/Neutrino-2"
+          }
+        ],
+        "models": [
+          {
+            "name": "FermionResearch/Neutrino-2",
+            "description": "Splash resident model",
+            "release_date": ""
+          },
+          {
+            "name": "neutrino-2-metal",
+            "description": "Splash resident model",
+            "release_date": ""
+          }
+        ]
+      },
+      "chat_non_stream": {
+        "text": "Metal 4 is Apple's graphics API that provides hardware-accelerated rendering and compute capabilities for apps on Apple Silicon.",
+        "usage": {
+          "prompt_tokens": 50,
+          "completion_tokens": 28,
+          "total_tokens": 78,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "prefix_tokens": 0,
+            "state_source": null,
+            "lost_state": false,
+            "reuse_end": "nothing_matched",
+            "reuse_end_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "finish_reason": "stop"
+      },
+      "chat_stream": {
+        "done": true,
+        "text": "def binary_search(arr, target):\n    \"\"\"Return the index of target in sorted arr, or -1 if not found.\"\"\"\n    low, high = 0, len(arr) - 1\n    while low <= high:\n        mid = (low + high) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            low = mid + 1\n        else:\n            high = mid - 1\n    return -1",
+        "reasoning": "",
+        "usage": {
+          "prompt_tokens": 50,
+          "completion_tokens": 124,
+          "total_tokens": 174,
+          "prompt_tokens_details": {
+            "cached_tokens": 32,
+            "prefix_tokens": 32,
+            "state_source": "memory",
+            "lost_state": false,
+            "reuse_end": "prefix_end",
+            "reuse_end_tokens": 32
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "chunks": 122,
+        "ttft_ms": 92.0,
+        "total_ms": 912.48,
+        "decode_tok_s": 149.91
+      },
+      "vision_auto": {
+        "text": "At the top: a red square, a blue circle, and a green rectangle. Below them: \u201cCODE 749\u201d.",
+        "usage": {
+          "prompt_tokens": 446,
+          "completion_tokens": 28,
+          "total_tokens": 474,
+          "prompt_tokens_details": {
+            "cached_tokens": 32,
+            "prefix_tokens": 32,
+            "state_source": "memory",
+            "lost_state": false,
+            "reuse_end": "prefix_end",
+            "reuse_end_tokens": 32
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "saw_749": true
+      },
+      "vision_low": {
+        "text": "At the top: a red square, a blue circle, and a green rectangle. Below them: \u201cCODE 749\u201d.",
+        "usage": {
+          "prompt_tokens": 309,
+          "completion_tokens": 28,
+          "total_tokens": 337,
+          "prompt_tokens_details": {
+            "cached_tokens": 32,
+            "prefix_tokens": 32,
+            "state_source": "memory",
+            "lost_state": false,
+            "reuse_end": "prefix_end",
+            "reuse_end_tokens": 32
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "saw_749": true
+      },
+      "tool_call": {
+        "finish_reason": "stop",
+        "tool_calls": null,
+        "content": "I can help with that. I'll check the current weather for Seattle now."
+      },
+      "status": {
+        "schema_version": 9,
+        "ready": true,
+        "maximum_context_tokens": 65536,
+        "memory_pressure": "normal",
+        "thermal_state": "nominal",
+        "admission": {
+          "waiting": 0,
+          "waiting_memory": 0,
+          "waiting_concurrency": 0,
+          "held_behind_refusal": 0,
+          "restoring": 0,
+          "suspended": 0,
+          "draining": false,
+          "oldest_wait_ms": 0,
+          "stalled_wait_ms": 0
+        },
+        "loop": {
+          "max_tick_ms": 2.704375,
+          "stall_budget_ms": 30000,
+          "tick_host_ms": {
+            "p50": 0.016,
+            "p95": 0.512,
+            "p99": 1.991666,
+            "max": 1.991666,
+            "total": 8.348332,
+            "samples": 55
+          }
+        },
+        "gpu_share": {
+          "percent": 100,
+          "paused_ms": 0
+        },
+        "identity": {
+          "cache": {
+            "loaded_model_layout_sha256": "1764fa09ce842f77e2543fb86c44fcc04b89a6e3c06dda04523aff129624417a",
+            "build_id": "src-a0146dbc4436115f8927b218f255b826372eb3dfba3254a0d44ae8ceb4fd12b8",
+            "dtype": "q8s8_f32_scale_per_token_head_k_token_major_v_dimension_major",
+            "block_tokens": 32,
+            "cached_states": "none",
+            "activations": "bf16",
+            "rope_scaling": null
+          },
+          "kv": {
+            "target_model_sha256": "6de001ef78ee7dcf9172a3d9a9158a324106f0dc4513ccad5d3b7f969d8e6952",
+            "format": "int8",
+            "quantization": "symmetric_int8",
+            "scale_type": "float32",
+            "key_layout": "token_major",
+            "value_layout": "dimension_major"
+          }
+        },
+        "memory_plan": {
+          "valid": true,
+          "maximum_context_tokens": 65536,
+          "device": {
+            "device_name": "Apple M4 Max",
+            "macos_version": "27.0.1",
+            "apple_gpu_family": 9,
+            "gpu_core_count": 32,
+            "physical_memory_bytes": 38654705664,
+            "recommended_max_working_set_bytes": 34359738368,
+            "max_buffer_length_bytes": 22613000192,
+            "max_threadgroup_memory_bytes": 32768,
+            "max_threadgroup_width": 1024,
+            "has_unified_memory": true
+          },
+          "model": {
+            "model_name": "<model-root>",
+            "maximum_context_tokens": 1010000,
+            "attention_layers": 48,
+            "kv_heads": 8,
+            "head_dimension": 128,
+            "kv_page_tokens": 32,
+            "kv_format": "int8",
+            "kv_elements_per_scale": 128,
+            "kv_page_bytes": 540672,
+            "state_format": "fp32",
+            "memory": {
+              "target_weights_bytes": 4916396544,
+              "draft_weights_bytes": 428015616,
+              "vision_weights_bytes": 639844352,
+              "lane_state_bytes": 48431104,
+              "shared_prefill_bytes": 765001728,
+              "shared_decode_bytes": 147800064,
+              "page_table_bytes": 1064960,
+              "window_table_bytes": 5242880,
+              "pipeline_reserve_bytes": 268435456,
+              "runtime_overhead_reserve_bytes": 536870912,
+              "streamed_table_bytes": 0,
+              "ane_ffn_bytes": 0,
+              "state_staging_bytes": 0
+            }
+          },
+          "budget": {
+            "physical_memory_bytes": 38654705664,
+            "recommended_working_set_bytes": 34359738368,
+            "configured_memory_limit_bytes": 0,
+            "working_set_margin_bytes": 1073741824,
+            "hard_budget_bytes": 33285996544,
+            "target_weights_bytes": 4916396544,
+            "draft_weights_bytes": 428015616,
+            "vision_weights_bytes": 639844352,
+            "maximum_batch_width": 4,
+            "default_lanes_context_tokens": 0,
+            "lane_state_bytes": 48431104,
+            "shared_prefill_bytes": 765001728,
+            "shared_decode_bytes": 147800064,
+            "pipeline_reserve_bytes": 268435456,
+            "runtime_overhead_reserve_bytes": 536870912,
+            "streamed_table_bytes": 0,
+            "ane_ffn_bytes": 0,
+            "state_staging_bytes": 0,
+            "host_held_back_bytes": 0,
+            "fixed_runtime_bytes": 7702364672,
+            "dynamic_budget_bytes": 25583631872,
+            "cached_states_bytes": 0,
+            "kv_page_tokens": 32,
+            "kv_page_bytes": 540672,
+            "kv_extent_pages": 128,
+            "kv_smallest_extent_pages": 128,
+            "kv_extent_bytes": 69206016,
+            "kv_capacity_pages": 46976,
+            "kv_capacity_bytes": 25398607872,
+            "kv_capacity_tokens": 1487712,
+            "kv_index_page_bytes": 0,
+            "concurrent_requests": 4,
+            "more_requests_context_tokens": 0,
+            "more_requests_bytes": 0,
+            "typical_requests": [
+              {
+                "context_tokens": 4096,
+                "requests": 4
+              },
+              {
+                "context_tokens": 16384,
+                "requests": 4
+              },
+              {
+                "context_tokens": 32768,
+                "requests": 4
+              }
+            ],
+            "kv_window": {
+              "floor_pages": 485
+            },
+            "kv_spill": null,
+            "context_bounds": {
+              "window": 1010000,
+              "resident": 1010000,
+              "spilled": 0,
+              "disk": 0,
+              "asked": 65536,
+              "bound": "asked"
+            },
+            "minimum_dynamic_bytes": 256231424,
+            "minimum_required_bytes": 7958596096,
+            "deficit_bytes": 0
+          }
+        },
+        "memory_actual": {
+          "allocated_bytes": 7181189648,
+          "current_bytes": 7187169280,
+          "peak_bytes": 7308345344
+        },
+        "memory_governor": {
+          "limit_bytes": 33285996544,
+          "charged_bytes": 7986496016,
+          "headroom_bytes": 25299500528,
+          "growth_allowed": true,
+          "denied_reservations": 0,
+          "system_pressure": "normal",
+          "host_measurement_valid": true,
+          "host_available_bytes": 18559090688,
+          "host_reserve_bytes": 2147483648,
+          "host_spare_bytes": 15735799808,
+          "host_spare_reserve_bytes": 2705829392,
+          "host_headroom_bytes": 13029970416,
+          "host_telemetry": {
+            "phys_footprint_bytes": 2732427808,
+            "compressed_bytes": 0,
+            "file_backed_bytes": 11828772864,
+            "inactive_bytes": 11653726208,
+            "filecache_min_bytes": 8147943424
+          },
+          "accounts": [
+            {
+              "name": "fixed",
+              "floor_bytes": 0,
+              "current_bytes": 7704412688,
+              "cap_bytes": 7704412688,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "kv",
+              "floor_bytes": 0,
+              "current_bytes": 138412032,
+              "cap_bytes": 138412032,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "states",
+              "floor_bytes": 0,
+              "current_bytes": 89571328,
+              "cap_bytes": 89571328,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "vision_arena",
+              "floor_bytes": 0,
+              "current_bytes": 51183616,
+              "cap_bytes": 51183616,
+              "unit_bytes": 51183616,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "embeddings",
+              "floor_bytes": 2916352,
+              "current_bytes": 2916352,
+              "cap_bytes": 2916352,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            }
+          ],
+          "owed": {
+            "transfers": 0,
+            "bytes": 0,
+            "to_claims_bytes": 0,
+            "oldest_ms": 0
+          },
+          "claims": {
+            "waiting": 0,
+            "bytes": 0,
+            "oldest_ms": 0
+          },
+          "count_checks": {
+            "covered": 0,
+            "overcounted": 0,
+            "short_releases": 0
+          }
+        },
+        "memory_audit": {
+          "scope": "startup_warmup",
+          "valid": true,
+          "error": "none",
+          "categorized_bytes": 7300301328,
+          "backend_unclassified_bytes": 2064384,
+          "device_untracked_bytes": 5979632,
+          "device_peak_deviation_basis_points": 0,
+          "actual_headroom_bytes": 25977651200,
+          "backend_allocated_bytes": 7302365712,
+          "device_current_allocated_bytes": 7308345344,
+          "device_peak_allocated_bytes": 7308345344,
+          "backend_peak_allocated_bytes": 7302365712
+        },
+        "weights": {
+          "idle_release_seconds": 600,
+          "released": false,
+          "restoring": false,
+          "restores": 0,
+          "restore_failures": 0
+        },
+        "streamed_table": null,
+        "streamed_experts": null,
+        "ane_ffn": {
+          "state": "off",
+          "share": 0,
+          "minimum_rows": 0,
+          "reason": "the target's FFN layers are not all dense",
+          "split_commands": 0,
+          "reruns": 0,
+          "ane_ms": 0,
+          "evaluations": 0
+        },
+        "kv": {
+          "block_tokens": 32,
+          "pages_allocated": 256,
+          "pages_active": 0,
+          "extents_active": 0,
+          "active_bytes": 0,
+          "pages_cache": 187,
+          "pages_free": 69,
+          "allocated_bytes": 138412032,
+          "reclaimable_bytes": 0,
+          "extent_allocations": 4,
+          "extent_releases": 2,
+          "extent_allocate_max_ms": 1.458584,
+          "extent_release_max_ms": 0.0045,
+          "extent_compactions": 0,
+          "pages_moved": 0,
+          "extent_compact_max_ms": 0,
+          "window": {
+            "window_pages": 32,
+            "pinned_blocks": 31,
+            "window_units": 31,
+            "upgrades": 0,
+            "refused_states": 0
+          }
+        },
+        "state": {
+          "entries": 8,
+          "pinned": 0,
+          "in_use": 0,
+          "in_use_evictions": 0,
+          "bytes": 36569088,
+          "allocated_bytes": 89571328,
+          "active_lanes": 0,
+          "idle_gdn_cells": 2,
+          "idle_cached_cells": 1,
+          "idle_draft_rings": 1,
+          "idle_context_windows": 2,
+          "publications": 11,
+          "evictions": 0,
+          "checkpoint_entries": 4,
+          "checkpoint_bytes": 18284544,
+          "checkpoint_evictions": 0,
+          "checkpoint_retirements": 3,
+          "disk_hits": 0,
+          "disk_promotions": 0,
+          "disk_promotions_skipped": 0,
+          "disk_bytes": 0,
+          "offloads": 0,
+          "offload_failures": 0,
+          "invalidations": 0
+        },
+        "disk": {
+          "capacity_bytes": 0,
+          "limit_bytes": 0,
+          "used_bytes": 0,
+          "file_bytes": 0,
+          "volume_available_bytes": 0,
+          "writes_gated": "no",
+          "write_budget_bytes": 0,
+          "writes_deferred_ms": 0,
+          "read_bytes": 0,
+          "spilled_kv_read_bytes": 0,
+          "weights_read_bytes": 0,
+          "written_bytes": 0,
+          "written_last_hour_bytes": 0,
+          "written_last_day_bytes": 0,
+          "kv_blocks": 0,
+          "kv_bytes": 0,
+          "kv_demotions": 0,
+          "kv_demotion_failures": 0,
+          "kv_demotions_refused": 0,
+          "kv_restores": 0,
+          "kv_restore_failures": 0,
+          "kv_pending_pages": 0,
+          "persistent": false,
+          "kv_copies": 0,
+          "kv_copy_failures": 0,
+          "kv_rewrites": 0,
+          "kv_rewritten_bytes": 0,
+          "written_by": {
+            "states": 0,
+            "kv_demotions": 0,
+            "kv_copies": 0,
+            "kv_window_parts": 0
+          },
+          "damage": {
+            "checksum_failures": 0,
+            "cut_copies": 0
+          },
+          "quota_given_up": {
+            "window_parts": 0,
+            "kv_copies": 0,
+            "state_copies": 0,
+            "states": 0,
+            "states_in_use": 0
+          },
+          "taken_back": {
+            "states": 0,
+            "kv_blocks": 0,
+            "bytes": 0,
+            "left_behind": 0
+          },
+          "write_behind": {
+            "waiting": 0,
+            "durable": 0,
+            "unneeded": 0,
+            "refused": 0
+          }
+        },
+        "cache": {
+          "probe_hashed_blocks": 7,
+          "hits": 3,
+          "cold_misses": 2,
+          "hit_rate": 0.6,
+          "kv_hit_tokens": 96,
+          "kv_disk_hit_tokens": 0,
+          "lost_state_misses": 0,
+          "reused_tokens": 96,
+          "prompt_tokens": 984,
+          "reused_disk_tokens": 0,
+          "token_hit_rate": 0.09756097561,
+          "deduplicated_kv_tokens": 0,
+          "replay_state_publications": 4,
+          "deduplicated_state_publications": 0,
+          "recycled_state_publications": 0,
+          "disk_state_publications": 0,
+          "state_captures": 4,
+          "capture_cuts": 0,
+          "replay_state_publication_failures": 0,
+          "lazy_junctions": 0,
+          "junction_materializations": 0,
+          "junction_materialization_failures": 0,
+          "checkpoint_publications": 7,
+          "checkpoint_publication_failures": 0,
+          "resource_suspensions": 0,
+          "priority_suspensions": 0,
+          "resource_resumptions": 0,
+          "resource_replay_tokens": 0,
+          "reuse_ends": {
+            "nothing_matched": 2,
+            "prefix_end": 3,
+            "kv_without_state": 0,
+            "disk_read_failed": 0
+          }
+        },
+        "draft_context": {
+          "target_prefill_rows": 1008,
+          "prompt_end_rows": 240,
+          "materialization_rows": 768,
+          "avoided_rows": 0,
+          "restore_skipped": 0,
+          "resets": 43
+        },
+        "verify_rows": "auto",
+        "step_residual_ms": {
+          "b1": 0.01736661719,
+          "b2": null,
+          "b3": null,
+          "b4": null
+        },
+        "model_timing": {
+          "scope": "model_lifetime",
+          "prefill": {
+            "last_gpu_ms": 252.164625,
+            "last_wall_ms": 253.089958,
+            "total_gpu_ms": 2200.731833,
+            "total_wall_ms": 2217.897624
+          },
+          "decode": {
+            "last_gpu_ms": 40.06637493,
+            "last_wall_ms": 39.815792,
+            "total_gpu_ms": 12685.94629,
+            "total_wall_ms": 12676.59009
+          }
+        },
+        "constraint_masks": {
+          "overlap_batches": 0,
+          "overlap_requests": 0,
+          "last_target_forward_gpu_ms": 0,
+          "total_target_forward_gpu_ms": 0,
+          "last_residual_wait_ms": 0,
+          "total_residual_wait_ms": 0
+        },
+        "images": {
+          "pixels_requested": 2,
+          "encodes": 2,
+          "embedding_reuses": 0,
+          "embedding_evictions": 0,
+          "arena_bytes": 51183616,
+          "cached_bytes": 2916352,
+          "state_held_bytes": 2916352,
+          "rows_bytes": 2916352
+        },
+        "scheduler": {
+          "queued": 0,
+          "waiting_resources": 0,
+          "waiting_prefix": 0,
+          "prefilling": 0,
+          "decoding": 0,
+          "waiting_mask": 0,
+          "terminal": 0,
+          "prefill_batches": 5,
+          "prefill_rows": 888,
+          "decode_batches": 50,
+          "decode_batches_by_width": {
+            "b1": 50,
+            "b2": 0,
+            "b3": 0,
+            "b4": 0
+          },
+          "decode_gap_target_ms": 500,
+          "contended_prefill_ms": {
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "total": 0,
+            "samples": 0
+          },
+          "prefill_units": 5,
+          "pass_commands": 0,
+          "abandoned_pass_commands": 0,
+          "bound_cuts": 0,
+          "index_page_conflicts": 0,
+          "replans": 0,
+          "prefill_unit_causes": {
+            "uncontended": {
+              "ms": {
+                "p50": 254,
+                "p95": 473,
+                "p99": 473,
+                "max": 667.259042,
+                "total": 1628.42275,
+                "samples": 5
+              },
+              "rows": 888,
+              "lanes": 5,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "cut": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "floor": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "rest": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "group_pass": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            }
+          }
+        },
+        "active_requests": [],
+        "requests": {
+          "submitted": 5,
+          "completed": 5,
+          "cancelled": 0,
+          "timed_out": 0,
+          "failed": 0
+        },
+        "metrics": {
+          "ttft_ms": {
+            "p50": 254.0982921,
+            "p95": 670.2509999,
+            "samples": 5
+          },
+          "ttft_parts_ms": {
+            "own_prefill": {
+              "p50": 262.144,
+              "p95": 524.288,
+              "p99": 524.288,
+              "max": 669.149666,
+              "total": 1636.493123,
+              "samples": 5
+            },
+            "claim_wait": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 5
+            },
+            "decode": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 5
+            },
+            "other_prefill": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 5
+            },
+            "unit_wait": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 5
+            },
+            "rest": {
+              "p50": 0.512,
+              "p95": 1.024,
+              "p99": 1.024,
+              "max": 1.101333,
+              "total": 2.649621,
+              "samples": 5
+            }
+          },
+          "itl_ms": {
+            "p50": 9.835572749,
+            "p95": 35.55991602,
+            "samples": 50
+          },
+          "decode_gap_ms": {
+            "p50": 47.348624,
+            "p95": 47.348624,
+            "p99": 47.348624,
+            "max": 47.348624,
+            "total": 1950.721678,
+            "samples": 50
+          },
+          "decode_gap_causes": {
+            "prefill_unit": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "claim_wait": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "ssd_read": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "pool_release": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "replan": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "other": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "prefill_ms": 0
+          },
+          "prefill_input_tokens": 888,
+          "prefill_wall_ms": 1628.42275,
+          "prefill_tokens_per_second": 545.3129416,
+          "decode_output_tokens": 227,
+          "decode_wall_ms": 1941.869545,
+          "decode_cycle_ms": 1950.856667,
+          "decode_tokens_per_second": 116.897657,
+          "drafted_tokens": 259,
+          "accepted_draft_tokens": 172,
+          "draft_acceptance_rate": 0.6640926641,
+          "capacity_failures": 0,
+          "metal_failures": 0
+        },
+        "warmup": {
+          "prefill_2048": true,
+          "prefill_row_classes": true,
+          "decode_b1": true,
+          "decode_b2": true,
+          "decode_b3": true,
+          "decode_b4": true,
+          "composite_state_restore": true,
+          "memory_limited_steps": [],
+          "prepared_steps": [],
+          "detail": "first layers of a 2048-row KV target+draft prefill [M32]"
+        },
+        "metal": {
+          "healthy": true,
+          "failure_reason": "",
+          "pipelines_created_while_serving": 0
+        },
+        "transport": {
+          "ready": true,
+          "recovering": false,
+          "stopped": false,
+          "pending": 0,
+          "pending_limit": 32,
+          "restarts": 0,
+          "last_crash_trace": null,
+          "status_stale": false,
+          "status_age_ms": 0.0
+        },
+        "capabilities": {
+          "max_context_tokens": 65536
+        },
+        "vision": true,
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "reasoning_switch": false,
+        "reasoning_effort": null,
+        "chat_template": {
+          "later_system": "native",
+          "later_tools": "top_level"
+        },
+        "frontend": {
+          "preparation_capacity": 4,
+          "active": 0,
+          "waiting": 0
+        },
+        "reasoning_effort_aliases": {},
+        "grammar_cache": {
+          "entries": 0,
+          "capacity": 32,
+          "source_bytes": 0,
+          "source_budget_bytes": 8388608,
+          "hits": 0,
+          "misses": 0
+        },
+        "response_store": {
+          "entries": 0,
+          "bytes": 0,
+          "budget_bytes": 67108864,
+          "evictions": 0,
+          "hits": 0,
+          "misses": 0
+        },
+        "tool_calls": {
+          "rejected": {
+            "invalid_arguments": 0,
+            "cut": 0
+          }
+        },
+        "structured_output": {
+          "keywords_not_enforced": {}
+        },
+        "strict_thinking": {
+          "mode": "off",
+          "requests": 0,
+          "thinking_open_at_length": 0
+        },
+        "image_cache": {
+          "entries": 2,
+          "bytes": 3028800,
+          "budget_bytes": 268435456
+        },
+        "tokenizer_cache": {
+          "enabled": true,
+          "entries": 0,
+          "bytes": 0,
+          "budget_bytes": 6291456,
+          "capacity": 16,
+          "hits": 0,
+          "misses": 0,
+          "evictions": 0,
+          "reused_tokens": 0
+        },
+        "latency": {
+          "http_request": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 0,
+              "0.1": 0,
+              "0.25": 0,
+              "0.5": 0,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 3.610649124952033
+          },
+          "upload": {
+            "buckets": {
+              "0.001": 5,
+              "0.005": 5,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 0.0002179581206291914
+          },
+          "preparation_queue": {
+            "buckets": {
+              "0.001": 5,
+              "0.005": 5,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 9.375042282044888e-06
+          },
+          "preparation": {
+            "buckets": {
+              "0.001": 3,
+              "0.005": 3,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 0.016377959051169455
+          },
+          "template": {
+            "buckets": {
+              "0.001": 5,
+              "0.005": 5,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 0.000496750115416944
+          },
+          "tokenization": {
+            "buckets": {
+              "0.001": 5,
+              "0.005": 5,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 0.0007368738297373056
+          },
+          "grammar": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 0,
+              "0.1": 0,
+              "0.25": 0,
+              "0.5": 0,
+              "1": 0,
+              "2.5": 0,
+              "5": 0,
+              "10": 0,
+              "30": 0,
+              "60": 0,
+              "120": 0,
+              "300": 0,
+              "900": 0,
+              "1800": 0,
+              "+Inf": 0
+            },
+            "count": 0,
+            "sum": 0.0
+          },
+          "images": {
+            "buckets": {
+              "0.001": 3,
+              "0.005": 3,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 0.014370458200573921
+          },
+          "native_queue": {
+            "buckets": {
+              "0.001": 3,
+              "0.005": 5,
+              "0.01": 5,
+              "0.025": 5,
+              "0.05": 5,
+              "0.1": 5,
+              "0.25": 5,
+              "0.5": 5,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 0.0043610000000000185
+          },
+          "http_ttft": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 0,
+              "0.1": 1,
+              "0.25": 2,
+              "0.5": 4,
+              "1": 5,
+              "2.5": 5,
+              "5": 5,
+              "10": 5,
+              "30": 5,
+              "60": 5,
+              "120": 5,
+              "300": 5,
+              "900": 5,
+              "1800": 5,
+              "+Inf": 5
+            },
+            "count": 5,
+            "sum": 1.6575820418074727
+          },
+          "output_interval": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 1,
+              "0.05": 50,
+              "0.1": 50,
+              "0.25": 50,
+              "0.5": 50,
+              "1": 50,
+              "2.5": 50,
+              "5": 50,
+              "10": 50,
+              "30": 50,
+              "60": 50,
+              "120": 50,
+              "300": 50,
+              "900": 50,
+              "1800": 50,
+              "+Inf": 50
+            },
+            "count": 50,
+            "sum": 1.950453833094798
+          }
+        },
+        "instance": {
+          "id": "c44635f3c0650385c5c34d1c",
+          "pid": 98116,
+          "model": "FermionResearch/Neutrino-2",
+          "host": "127.0.0.1",
+          "port": 8088,
+          "started_at": 1798452792.304693
+        },
+        "http": {
+          "requests": {
+            "active": 0,
+            "capacity": 32
+          },
+          "request_body_bytes": {
+            "active": 0,
+            "capacity": 536870912
+          },
+          "video_frame_bytes": null,
+          "max_request_bytes": 134217728,
+          "token_counts": {
+            "active": 0,
+            "capacity": 32
+          },
+          "connections": {
+            "active": 1,
+            "capacity": 96
+          }
+        },
+        "console": {
+          "dropped_lines": 0
+        }
+      }
+    },
+    "q4rot": {
+      "kv_format": "q4rot",
+      "log": "neutrino_serve_q4rot.log",
+      "models": {
+        "object": "list",
+        "data": [
+          {
+            "id": "FermionResearch/Neutrino-2",
+            "object": "model",
+            "created": 0,
+            "owned_by": "splash",
+            "max_model_len": 65536,
+            "context_length": 65536,
+            "vision": true,
+            "input_modalities": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "limits": {
+              "request_bytes": 134217728,
+              "images": 1024,
+              "image_bytes": 33554432,
+              "image_source_pixels": 33554432,
+              "image_jpeg_source_pixels": 67108864,
+              "image_aspect": 200,
+              "pdf_bytes": 67108864,
+              "pdf_pages": 64
+            },
+            "reasoning": {
+              "thinks": false,
+              "efforts": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ],
+              "default": null
+            }
+          },
+          {
+            "id": "neutrino-2-metal",
+            "object": "model",
+            "created": 0,
+            "owned_by": "splash",
+            "max_model_len": 65536,
+            "context_length": 65536,
+            "vision": true,
+            "input_modalities": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "limits": {
+              "request_bytes": 134217728,
+              "images": 1024,
+              "image_bytes": 33554432,
+              "image_source_pixels": 33554432,
+              "image_jpeg_source_pixels": 67108864,
+              "image_aspect": 200,
+              "pdf_bytes": 67108864,
+              "pdf_pages": 64
+            },
+            "reasoning": {
+              "thinks": false,
+              "efforts": [
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ],
+              "default": null
+            },
+            "root": "FermionResearch/Neutrino-2"
+          }
+        ],
+        "models": [
+          {
+            "name": "FermionResearch/Neutrino-2",
+            "description": "Splash resident model",
+            "release_date": ""
+          },
+          {
+            "name": "neutrino-2-metal",
+            "description": "Splash resident model",
+            "release_date": ""
+          }
+        ]
+      },
+      "chat_stream": {
+        "done": true,
+        "text": "```python\ndef binary_search(arr, target):\n    \"\"\"Return the index of target in sorted arr, or -1 if not found.\"\"\"\n    low, high = 0, len(arr) - 1\n    while low <= high:\n        mid = (low + high) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            low = mid + 1\n        else:\n            high = mid - 1\n    return -1\n```",
+        "reasoning": "",
+        "usage": {
+          "prompt_tokens": 50,
+          "completion_tokens": 129,
+          "total_tokens": 179,
+          "prompt_tokens_details": {
+            "cached_tokens": 0,
+            "prefix_tokens": 0,
+            "state_source": null,
+            "lost_state": false,
+            "reuse_end": "nothing_matched",
+            "reuse_end_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "chunks": 127,
+        "ttft_ms": 153.15,
+        "total_ms": 1063.98,
+        "decode_tok_s": 140.53
+      },
+      "vision_auto": {
+        "text": "At the top: a red square, a blue circle, and a green rectangle. Below them: \"CODE 749\".",
+        "usage": {
+          "prompt_tokens": 446,
+          "completion_tokens": 28,
+          "total_tokens": 474,
+          "prompt_tokens_details": {
+            "cached_tokens": 32,
+            "prefix_tokens": 32,
+            "state_source": "memory",
+            "lost_state": false,
+            "reuse_end": "prefix_end",
+            "reuse_end_tokens": 32
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "saw_749": true
+      },
+      "status": {
+        "schema_version": 9,
+        "ready": true,
+        "maximum_context_tokens": 65536,
+        "memory_pressure": "normal",
+        "thermal_state": "nominal",
+        "admission": {
+          "waiting": 0,
+          "waiting_memory": 0,
+          "waiting_concurrency": 0,
+          "held_behind_refusal": 0,
+          "restoring": 0,
+          "suspended": 0,
+          "draining": false,
+          "oldest_wait_ms": 0,
+          "stalled_wait_ms": 0
+        },
+        "loop": {
+          "max_tick_ms": 4.319917,
+          "stall_budget_ms": 30000,
+          "tick_host_ms": {
+            "p50": 0.016,
+            "p95": 1.024,
+            "p99": 1.024,
+            "max": 1.511292,
+            "total": 4.959667,
+            "samples": 30
+          }
+        },
+        "gpu_share": {
+          "percent": 100,
+          "paused_ms": 0
+        },
+        "identity": {
+          "cache": {
+            "loaded_model_layout_sha256": "1764fa09ce842f77e2543fb86c44fcc04b89a6e3c06dda04523aff129624417a",
+            "build_id": "src-a0146dbc4436115f8927b218f255b826372eb3dfba3254a0d44ae8ceb4fd12b8",
+            "dtype": "q4rot_s4_f16_scale_per_token_head_k_token_major_v_dimension_major",
+            "block_tokens": 32,
+            "cached_states": "none",
+            "activations": "bf16",
+            "rope_scaling": null
+          },
+          "kv": {
+            "target_model_sha256": "6de001ef78ee7dcf9172a3d9a9158a324106f0dc4513ccad5d3b7f969d8e6952",
+            "format": "q4rot",
+            "quantization": "rotated_symmetric_int4",
+            "scale_type": "float16",
+            "key_layout": "token_major",
+            "value_layout": "dimension_major"
+          }
+        },
+        "memory_plan": {
+          "valid": true,
+          "maximum_context_tokens": 65536,
+          "device": {
+            "device_name": "Apple M4 Max",
+            "macos_version": "27.0.1",
+            "apple_gpu_family": 9,
+            "gpu_core_count": 32,
+            "physical_memory_bytes": 38654705664,
+            "recommended_max_working_set_bytes": 34359738368,
+            "max_buffer_length_bytes": 22613000192,
+            "max_threadgroup_memory_bytes": 32768,
+            "max_threadgroup_width": 1024,
+            "has_unified_memory": true
+          },
+          "model": {
+            "model_name": "<model-root>",
+            "maximum_context_tokens": 1010000,
+            "attention_layers": 48,
+            "kv_heads": 8,
+            "head_dimension": 128,
+            "kv_page_tokens": 32,
+            "kv_format": "q4rot",
+            "kv_elements_per_scale": 128,
+            "kv_page_bytes": 270336,
+            "state_format": "fp32",
+            "memory": {
+              "target_weights_bytes": 4916396544,
+              "draft_weights_bytes": 428015616,
+              "vision_weights_bytes": 639844352,
+              "lane_state_bytes": 48431104,
+              "shared_prefill_bytes": 765001728,
+              "shared_decode_bytes": 147800064,
+              "page_table_bytes": 1064960,
+              "window_table_bytes": 5242880,
+              "pipeline_reserve_bytes": 268435456,
+              "runtime_overhead_reserve_bytes": 536870912,
+              "streamed_table_bytes": 0,
+              "ane_ffn_bytes": 0,
+              "state_staging_bytes": 0
+            }
+          },
+          "budget": {
+            "physical_memory_bytes": 38654705664,
+            "recommended_working_set_bytes": 34359738368,
+            "configured_memory_limit_bytes": 0,
+            "working_set_margin_bytes": 1073741824,
+            "hard_budget_bytes": 33285996544,
+            "target_weights_bytes": 4916396544,
+            "draft_weights_bytes": 428015616,
+            "vision_weights_bytes": 639844352,
+            "maximum_batch_width": 4,
+            "default_lanes_context_tokens": 0,
+            "lane_state_bytes": 48431104,
+            "shared_prefill_bytes": 765001728,
+            "shared_decode_bytes": 147800064,
+            "pipeline_reserve_bytes": 268435456,
+            "runtime_overhead_reserve_bytes": 536870912,
+            "streamed_table_bytes": 0,
+            "ane_ffn_bytes": 0,
+            "state_staging_bytes": 0,
+            "host_held_back_bytes": 0,
+            "fixed_runtime_bytes": 7702364672,
+            "dynamic_budget_bytes": 25583631872,
+            "cached_states_bytes": 0,
+            "kv_page_tokens": 32,
+            "kv_page_bytes": 270336,
+            "kv_extent_pages": 640,
+            "kv_smallest_extent_pages": 256,
+            "kv_extent_bytes": 173015040,
+            "kv_capacity_pages": 93440,
+            "kv_capacity_bytes": 25260195840,
+            "kv_capacity_tokens": 2974560,
+            "kv_index_page_bytes": 0,
+            "concurrent_requests": 4,
+            "more_requests_context_tokens": 0,
+            "more_requests_bytes": 0,
+            "typical_requests": [
+              {
+                "context_tokens": 4096,
+                "requests": 4
+              },
+              {
+                "context_tokens": 16384,
+                "requests": 4
+              },
+              {
+                "context_tokens": 32768,
+                "requests": 4
+              }
+            ],
+            "kv_window": {
+              "floor_pages": 485
+            },
+            "kv_spill": null,
+            "context_bounds": {
+              "window": 1010000,
+              "resident": 1010000,
+              "spilled": 0,
+              "disk": 0,
+              "asked": 65536,
+              "bound": "asked"
+            },
+            "minimum_dynamic_bytes": 187085216,
+            "minimum_required_bytes": 7889449888,
+            "deficit_bytes": 0
+          }
+        },
+        "memory_actual": {
+          "allocated_bytes": 7196361232,
+          "current_bytes": 7202340864,
+          "peak_bytes": 7273742336
+        },
+        "memory_governor": {
+          "limit_bytes": 33285996544,
+          "charged_bytes": 8001667600,
+          "headroom_bytes": 25284328944,
+          "growth_allowed": true,
+          "denied_reservations": 0,
+          "system_pressure": "normal",
+          "host_measurement_valid": true,
+          "host_available_bytes": 18398019584,
+          "host_reserve_bytes": 2147483648,
+          "host_spare_bytes": 15614574592,
+          "host_spare_reserve_bytes": 2705829392,
+          "host_headroom_bytes": 12908745200,
+          "host_telemetry": {
+            "phys_footprint_bytes": 2747812360,
+            "compressed_bytes": 0,
+            "file_backed_bytes": 11333500928,
+            "inactive_bytes": 11416469504,
+            "filecache_min_bytes": 8211546112
+          },
+          "accounts": [
+            {
+              "name": "fixed",
+              "floor_bytes": 0,
+              "current_bytes": 7704412688,
+              "cap_bytes": 7704412688,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "kv",
+              "floor_bytes": 0,
+              "current_bytes": 173015040,
+              "cap_bytes": 173015040,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "states",
+              "floor_bytes": 0,
+              "current_bytes": 71286784,
+              "cap_bytes": 71286784,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "vision_arena",
+              "floor_bytes": 0,
+              "current_bytes": 51183616,
+              "cap_bytes": 51183616,
+              "unit_bytes": 51183616,
+              "grows": 0,
+              "shrinks": 0
+            },
+            {
+              "name": "embeddings",
+              "floor_bytes": 1769472,
+              "current_bytes": 1769472,
+              "cap_bytes": 1769472,
+              "unit_bytes": 0,
+              "grows": 0,
+              "shrinks": 0
+            }
+          ],
+          "owed": {
+            "transfers": 0,
+            "bytes": 0,
+            "to_claims_bytes": 0,
+            "oldest_ms": 0
+          },
+          "claims": {
+            "waiting": 0,
+            "bytes": 0,
+            "oldest_ms": 0
+          },
+          "count_checks": {
+            "covered": 0,
+            "overcounted": 0,
+            "short_releases": 0
+          }
+        },
+        "memory_audit": {
+          "scope": "startup_warmup",
+          "valid": true,
+          "error": "none",
+          "categorized_bytes": 7265698320,
+          "backend_unclassified_bytes": 2064384,
+          "device_untracked_bytes": 5979632,
+          "device_peak_deviation_basis_points": 0,
+          "actual_headroom_bytes": 26012254208,
+          "backend_allocated_bytes": 7267762704,
+          "device_current_allocated_bytes": 7273742336,
+          "device_peak_allocated_bytes": 7273742336,
+          "backend_peak_allocated_bytes": 7267762704
+        },
+        "weights": {
+          "idle_release_seconds": 600,
+          "released": false,
+          "restoring": false,
+          "restores": 0,
+          "restore_failures": 0
+        },
+        "streamed_table": null,
+        "streamed_experts": null,
+        "ane_ffn": {
+          "state": "off",
+          "share": 0,
+          "minimum_rows": 0,
+          "reason": "the target's FFN layers are not all dense",
+          "split_commands": 0,
+          "reruns": 0,
+          "ane_ms": 0,
+          "evaluations": 0
+        },
+        "kv": {
+          "block_tokens": 32,
+          "pages_allocated": 640,
+          "pages_active": 0,
+          "extents_active": 0,
+          "active_bytes": 0,
+          "pages_cache": 108,
+          "pages_free": 532,
+          "allocated_bytes": 173015040,
+          "reclaimable_bytes": 0,
+          "extent_allocations": 1,
+          "extent_releases": 0,
+          "extent_allocate_max_ms": 3.078208,
+          "extent_release_max_ms": 0,
+          "extent_compactions": 0,
+          "pages_moved": 0,
+          "extent_compact_max_ms": 0,
+          "window": {
+            "window_pages": 32,
+            "pinned_blocks": 18,
+            "window_units": 18,
+            "upgrades": 0,
+            "refused_states": 0
+          }
+        },
+        "state": {
+          "entries": 4,
+          "pinned": 0,
+          "in_use": 0,
+          "in_use_evictions": 0,
+          "bytes": 18284544,
+          "allocated_bytes": 71286784,
+          "active_lanes": 0,
+          "idle_gdn_cells": 2,
+          "idle_cached_cells": 1,
+          "idle_draft_rings": 1,
+          "idle_context_windows": 2,
+          "publications": 7,
+          "evictions": 0,
+          "checkpoint_entries": 2,
+          "checkpoint_bytes": 9142272,
+          "checkpoint_evictions": 0,
+          "checkpoint_retirements": 3,
+          "disk_hits": 0,
+          "disk_promotions": 0,
+          "disk_promotions_skipped": 0,
+          "disk_bytes": 0,
+          "offloads": 0,
+          "offload_failures": 0,
+          "invalidations": 0
+        },
+        "disk": {
+          "capacity_bytes": 0,
+          "limit_bytes": 0,
+          "used_bytes": 0,
+          "file_bytes": 0,
+          "volume_available_bytes": 0,
+          "writes_gated": "no",
+          "write_budget_bytes": 0,
+          "writes_deferred_ms": 0,
+          "read_bytes": 0,
+          "spilled_kv_read_bytes": 0,
+          "weights_read_bytes": 0,
+          "written_bytes": 0,
+          "written_last_hour_bytes": 0,
+          "written_last_day_bytes": 0,
+          "kv_blocks": 0,
+          "kv_bytes": 0,
+          "kv_demotions": 0,
+          "kv_demotion_failures": 0,
+          "kv_demotions_refused": 0,
+          "kv_restores": 0,
+          "kv_restore_failures": 0,
+          "kv_pending_pages": 0,
+          "persistent": false,
+          "kv_copies": 0,
+          "kv_copy_failures": 0,
+          "kv_rewrites": 0,
+          "kv_rewritten_bytes": 0,
+          "written_by": {
+            "states": 0,
+            "kv_demotions": 0,
+            "kv_copies": 0,
+            "kv_window_parts": 0
+          },
+          "damage": {
+            "checksum_failures": 0,
+            "cut_copies": 0
+          },
+          "quota_given_up": {
+            "window_parts": 0,
+            "kv_copies": 0,
+            "state_copies": 0,
+            "states": 0,
+            "states_in_use": 0
+          },
+          "taken_back": {
+            "states": 0,
+            "kv_blocks": 0,
+            "bytes": 0,
+            "left_behind": 0
+          },
+          "write_behind": {
+            "waiting": 0,
+            "durable": 0,
+            "unneeded": 0,
+            "refused": 0
+          }
+        },
+        "cache": {
+          "probe_hashed_blocks": 3,
+          "hits": 1,
+          "cold_misses": 1,
+          "hit_rate": 0.5,
+          "kv_hit_tokens": 32,
+          "kv_disk_hit_tokens": 0,
+          "lost_state_misses": 0,
+          "reused_tokens": 32,
+          "prompt_tokens": 496,
+          "reused_disk_tokens": 0,
+          "token_hit_rate": 0.06451612903,
+          "deduplicated_kv_tokens": 0,
+          "replay_state_publications": 2,
+          "deduplicated_state_publications": 0,
+          "recycled_state_publications": 0,
+          "disk_state_publications": 0,
+          "state_captures": 2,
+          "capture_cuts": 0,
+          "replay_state_publication_failures": 0,
+          "lazy_junctions": 0,
+          "junction_materializations": 0,
+          "junction_materialization_failures": 0,
+          "checkpoint_publications": 5,
+          "checkpoint_publication_failures": 0,
+          "resource_suspensions": 0,
+          "priority_suspensions": 0,
+          "resource_resumptions": 0,
+          "resource_replay_tokens": 0,
+          "reuse_ends": {
+            "nothing_matched": 1,
+            "prefix_end": 1,
+            "kv_without_state": 0,
+            "disk_read_failed": 0
+          }
+        },
+        "draft_context": {
+          "target_prefill_rows": 584,
+          "prompt_end_rows": 168,
+          "materialization_rows": 416,
+          "avoided_rows": 0,
+          "restore_skipped": 0,
+          "resets": 42
+        },
+        "verify_rows": "auto",
+        "step_residual_ms": {
+          "b1": -1.127515019,
+          "b2": null,
+          "b3": null,
+          "b4": null
+        },
+        "model_timing": {
+          "scope": "model_lifetime",
+          "prefill": {
+            "last_gpu_ms": 677.0871667,
+            "last_wall_ms": 678.455542,
+            "total_gpu_ms": 1403.740416,
+            "total_wall_ms": 1418.032793
+          },
+          "decode": {
+            "last_gpu_ms": 46.47333338,
+            "last_wall_ms": 46.400708,
+            "total_gpu_ms": 11968.56492,
+            "total_wall_ms": 11958.9452
+          }
+        },
+        "constraint_masks": {
+          "overlap_batches": 0,
+          "overlap_requests": 0,
+          "last_target_forward_gpu_ms": 0,
+          "total_target_forward_gpu_ms": 0,
+          "last_residual_wait_ms": 0,
+          "total_residual_wait_ms": 0
+        },
+        "images": {
+          "pixels_requested": 1,
+          "encodes": 1,
+          "embedding_reuses": 0,
+          "embedding_evictions": 0,
+          "arena_bytes": 51183616,
+          "cached_bytes": 1769472,
+          "state_held_bytes": 1769472,
+          "rows_bytes": 1769472
+        },
+        "scheduler": {
+          "queued": 0,
+          "waiting_resources": 0,
+          "waiting_prefix": 0,
+          "prefilling": 0,
+          "decoding": 0,
+          "waiting_mask": 0,
+          "terminal": 0,
+          "prefill_batches": 2,
+          "prefill_rows": 464,
+          "decode_batches": 28,
+          "decode_batches_by_width": {
+            "b1": 28,
+            "b2": 0,
+            "b3": 0,
+            "b4": 0
+          },
+          "decode_gap_target_ms": 500,
+          "contended_prefill_ms": {
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0,
+            "total": 0,
+            "samples": 0
+          },
+          "prefill_units": 2,
+          "pass_commands": 0,
+          "abandoned_pass_commands": 0,
+          "bound_cuts": 0,
+          "index_page_conflicts": 0,
+          "replans": 0,
+          "prefill_unit_causes": {
+            "uncontended": {
+              "ms": {
+                "p50": 148,
+                "p95": 148,
+                "p99": 148,
+                "max": 678.455542,
+                "total": 825.8455,
+                "samples": 2
+              },
+              "rows": 464,
+              "lanes": 2,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "cut": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "floor": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "rest": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            },
+            "group_pass": {
+              "ms": {
+                "p50": 0,
+                "p95": 0,
+                "p99": 0,
+                "max": 0,
+                "total": 0,
+                "samples": 0
+              },
+              "rows": 0,
+              "lanes": 0,
+              "overdue_leaders": 0,
+              "long_prompt_ms": 0
+            }
+          }
+        },
+        "active_requests": [],
+        "requests": {
+          "submitted": 2,
+          "completed": 2,
+          "cancelled": 0,
+          "timed_out": 0,
+          "failed": 0
+        },
+        "metrics": {
+          "ttft_ms": {
+            "p50": 149.5375839,
+            "p95": 681.995917,
+            "samples": 2
+          },
+          "ttft_parts_ms": {
+            "own_prefill": {
+              "p50": 262.144,
+              "p95": 262.144,
+              "p99": 262.144,
+              "max": 680.4595,
+              "total": 829.240874,
+              "samples": 2
+            },
+            "claim_wait": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 2
+            },
+            "decode": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 2
+            },
+            "other_prefill": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 2
+            },
+            "unit_wait": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "total": 0,
+              "samples": 2
+            },
+            "rest": {
+              "p50": 1.024,
+              "p95": 1.024,
+              "p99": 1.024,
+              "max": 1.536416,
+              "total": 2.292625,
+              "samples": 2
+            }
+          },
+          "itl_ms": {
+            "p50": 6.630101153,
+            "p95": 32.40787506,
+            "samples": 28
+          },
+          "decode_gap_ms": {
+            "p50": 46.488083,
+            "p95": 46.488083,
+            "p99": 46.488083,
+            "max": 46.488083,
+            "total": 1141.918613,
+            "samples": 28
+          },
+          "decode_gap_causes": {
+            "prefill_unit": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "claim_wait": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "ssd_read": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "pool_release": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "replan": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "other": {
+              "gaps": 0,
+              "ms": 0
+            },
+            "prefill_ms": 0
+          },
+          "prefill_input_tokens": 464,
+          "prefill_wall_ms": 825.845501,
+          "prefill_tokens_per_second": 561.8484322,
+          "decode_output_tokens": 157,
+          "decode_wall_ms": 1134.683165,
+          "decode_cycle_ms": 1142.034208,
+          "decode_tokens_per_second": 138.3646156,
+          "drafted_tokens": 160,
+          "accepted_draft_tokens": 127,
+          "draft_acceptance_rate": 0.79375,
+          "capacity_failures": 0,
+          "metal_failures": 0
+        },
+        "warmup": {
+          "prefill_2048": true,
+          "prefill_row_classes": true,
+          "decode_b1": true,
+          "decode_b2": true,
+          "decode_b3": true,
+          "decode_b4": true,
+          "composite_state_restore": true,
+          "memory_limited_steps": [],
+          "prepared_steps": [],
+          "detail": "first layers of a 2048-row KV target+draft prefill [M32]"
+        },
+        "metal": {
+          "healthy": true,
+          "failure_reason": "",
+          "pipelines_created_while_serving": 0
+        },
+        "transport": {
+          "ready": true,
+          "recovering": false,
+          "stopped": false,
+          "pending": 0,
+          "pending_limit": 32,
+          "restarts": 0,
+          "last_crash_trace": null,
+          "status_stale": false,
+          "status_age_ms": 0.0
+        },
+        "capabilities": {
+          "max_context_tokens": 65536
+        },
+        "vision": true,
+        "input_modalities": [
+          "text",
+          "image",
+          "pdf"
+        ],
+        "reasoning_switch": false,
+        "reasoning_effort": null,
+        "chat_template": {
+          "later_system": "native",
+          "later_tools": "top_level"
+        },
+        "frontend": {
+          "preparation_capacity": 4,
+          "active": 0,
+          "waiting": 0
+        },
+        "reasoning_effort_aliases": {},
+        "grammar_cache": {
+          "entries": 0,
+          "capacity": 32,
+          "source_bytes": 0,
+          "source_budget_bytes": 8388608,
+          "hits": 0,
+          "misses": 0
+        },
+        "response_store": {
+          "entries": 0,
+          "bytes": 0,
+          "budget_bytes": 67108864,
+          "evictions": 0,
+          "hits": 0,
+          "misses": 0
+        },
+        "tool_calls": {
+          "rejected": {
+            "invalid_arguments": 0,
+            "cut": 0
+          }
+        },
+        "structured_output": {
+          "keywords_not_enforced": {}
+        },
+        "strict_thinking": {
+          "mode": "off",
+          "requests": 0,
+          "thinking_open_at_length": 0
+        },
+        "image_cache": {
+          "entries": 1,
+          "bytes": 1843200,
+          "budget_bytes": 268435456
+        },
+        "tokenizer_cache": {
+          "enabled": true,
+          "entries": 0,
+          "bytes": 0,
+          "budget_bytes": 6291456,
+          "capacity": 16,
+          "hits": 0,
+          "misses": 0,
+          "evictions": 0,
+          "reused_tokens": 0
+        },
+        "latency": {
+          "http_request": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 0,
+              "0.1": 0,
+              "0.25": 0,
+              "0.5": 0,
+              "1": 1,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 1.986342749092728
+          },
+          "upload": {
+            "buckets": {
+              "0.001": 2,
+              "0.005": 2,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.0001427490497007966
+          },
+          "preparation_queue": {
+            "buckets": {
+              "0.001": 2,
+              "0.005": 2,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 1.0416028089821339e-05
+          },
+          "preparation": {
+            "buckets": {
+              "0.001": 1,
+              "0.005": 1,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.010599750094115734
+          },
+          "template": {
+            "buckets": {
+              "0.001": 2,
+              "0.005": 2,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.00028787495102733374
+          },
+          "tokenization": {
+            "buckets": {
+              "0.001": 2,
+              "0.005": 2,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.0005654169945046306
+          },
+          "grammar": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 0,
+              "0.1": 0,
+              "0.25": 0,
+              "0.5": 0,
+              "1": 0,
+              "2.5": 0,
+              "5": 0,
+              "10": 0,
+              "30": 0,
+              "60": 0,
+              "120": 0,
+              "300": 0,
+              "900": 0,
+              "1800": 0,
+              "+Inf": 0
+            },
+            "count": 0,
+            "sum": 0.0
+          },
+          "images": {
+            "buckets": {
+              "0.001": 1,
+              "0.005": 1,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.009246625006198883
+          },
+          "native_queue": {
+            "buckets": {
+              "0.001": 1,
+              "0.005": 2,
+              "0.01": 2,
+              "0.025": 2,
+              "0.05": 2,
+              "0.1": 2,
+              "0.25": 2,
+              "0.5": 2,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.003560000000000116
+          },
+          "http_ttft": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 0,
+              "0.1": 0,
+              "0.25": 1,
+              "0.5": 1,
+              "1": 2,
+              "2.5": 2,
+              "5": 2,
+              "10": 2,
+              "30": 2,
+              "60": 2,
+              "120": 2,
+              "300": 2,
+              "900": 2,
+              "1800": 2,
+              "+Inf": 2
+            },
+            "count": 2,
+            "sum": 0.843536124099046
+          },
+          "output_interval": {
+            "buckets": {
+              "0.001": 0,
+              "0.005": 0,
+              "0.01": 0,
+              "0.025": 0,
+              "0.05": 28,
+              "0.1": 28,
+              "0.25": 28,
+              "0.5": 28,
+              "1": 28,
+              "2.5": 28,
+              "5": 28,
+              "10": 28,
+              "30": 28,
+              "60": 28,
+              "120": 28,
+              "300": 28,
+              "900": 28,
+              "1800": 28,
+              "+Inf": 28
+            },
+            "count": 28,
+            "sum": 1.141663626069203
+          }
+        },
+        "instance": {
+          "id": "91c51f8a9826f1eded1ccbb6",
+          "pid": 98136,
+          "model": "FermionResearch/Neutrino-2",
+          "host": "127.0.0.1",
+          "port": 8088,
+          "started_at": 1798452809.179938
+        },
+        "http": {
+          "requests": {
+            "active": 0,
+            "capacity": 32
+          },
+          "request_body_bytes": {
+            "active": 0,
+            "capacity": 536870912
+          },
+          "video_frame_bytes": null,
+          "max_request_bytes": 134217728,
+          "token_counts": {
+            "active": 0,
+            "capacity": 32
+          },
+          "connections": {
+            "active": 1,
+            "capacity": 96
+          }
+        },
+        "console": {
+          "dropped_lines": 0
+        }
+      }
+    }
+  }
+}

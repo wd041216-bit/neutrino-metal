@@ -1,0 +1,153 @@
+// Prism ML's input rotation (metal/abi/Gguf.h): each block's normalized Walsh-Hadamard transform. Thread tid holds
+// values tid + 256 i of a block.
+#pragma clang fp reassociate(off)
+#include "metal/abi/Gguf.h"
+#include "metal/abi/Trellis.h"
+#include "metal/kernels/common/hadamard.h"
+#include "metal/kernels/common/gguf_embedding_formats.h"
+#include "metal/kernels/common/int8_activations.h"
+#include "metal/kernels/common/trellis_tile.h"
+#include <metal_stdlib>
+
+using namespace metal;
+
+static_assert(GGUF_ROTATION_BLOCK == 4 * GGUF_ROTATION_THREADS, "a rotation thread holds four values of its block");
+constant constexpr float kRotationScale = 1.0f / 32.0f;
+static_assert(GGUF_ROTATION_BLOCK == 1024, "kRotationScale is 1 / sqrt(GGUF_ROTATION_BLOCK)");
+
+// The unnormalized transform of a block, v[i] being value tid + 256 i, left in `values`.
+inline void rotation_butterflies(float4 v, threadgroup float *values, uint tid) {
+  v = hadamard32(v, tid);
+  for (uint i = 0; i < 4; ++i) values[tid + i * GGUF_ROTATION_THREADS] = v[i];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint stride = 32; stride < GGUF_ROTATION_BLOCK; stride *= 2) {
+    for (uint pair = tid; pair < GGUF_ROTATION_BLOCK / 2; pair += GGUF_ROTATION_THREADS) {
+      const uint a = (pair / stride) * (2 * stride) + pair % stride;
+      const float x = values[a], y = values[a + stride];
+      values[a] = x + y;
+      values[a + stride] = x - y;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
+// output = H (D input) per block of each row. Grid (width / GGUF_ROTATION_BLOCK, rows).
+kernel void gguf_rotate(device const bfloat *input [[buffer(0)]], device const char *signs [[buffer(1)]],
+                        device bfloat *output [[buffer(2)]], constant GgufRotationParams &p [[buffer(3)]],
+                        uint2 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+  threadgroup float values[GGUF_ROTATION_BLOCK];
+  const uint column = group.x * GGUF_ROTATION_BLOCK;
+  const ulong row = ulong(group.y) * p.width + column;
+  float4 v;
+  for (uint i = 0; i < 4; ++i) {
+    const uint j = tid + i * GGUF_ROTATION_THREADS;
+    v[i] = float(input[row + j]) * float(signs[column + j]);
+  }
+  rotation_butterflies(v, values, tid);
+  for (uint i = 0; i < 4; ++i) {
+    const uint j = tid + i * GGUF_ROTATION_THREADS;
+    output[row + j] = bfloat(values[j] * kRotationScale);
+  }
+}
+
+// gguf_rotate's values as int8; a row group holds its rows' codes, then their scales.
+// Grid (width / GGUF_ROTATION_BLOCK, rows of a group, row groups).
+constant uint kInt8RowGroups [[function_constant(GGUF_CONSTANT_INT8_ROW_GROUPS)]];
+kernel void gguf_rotate_int8(device const bfloat *input [[buffer(0)]], device const char *signs [[buffer(1)]],
+                             device uchar *output [[buffer(2)]], constant GgufRotationInt8Params &p [[buffer(3)]],
+                             uint3 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                             uint lane [[thread_index_in_simdgroup]],
+                             uint simd_group [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float values[GGUF_ROTATION_BLOCK];
+  threadgroup float peak[GGUF_ROTATION_THREADS / 32];
+  threadgroup uint simd_finite[GGUF_ROTATION_THREADS / 32];
+  const uint K = p.width, column = group.x * GGUF_ROTATION_BLOCK;
+  if (kInt8RowGroups > 1) {
+    input += ulong(group.z) * p.rows * K;
+    output += group.z * gguf_rotation_int8_bytes(K, p.rows);
+  }
+  const ulong row = ulong(group.y) * K + column;
+  float4 v;
+  bool finite = true;
+  for (uint i = 0; i < 4; ++i) {
+    const uint j = tid + i * GGUF_ROTATION_THREADS;
+    const bfloat value = input[row + j];
+    finite &= !int8_activation_not_finite(value);
+    v[i] = float(value) * float(signs[column + j]);
+  }
+  rotation_butterflies(v, values, tid);
+  float4 x;
+  for (uint i = 0; i < 4; ++i) x[i] = float(bfloat(values[4 * tid + i] * kRotationScale));
+  float m = simd_max(max(max(fabs(x.x), fabs(x.y)), max(fabs(x.z), fabs(x.w))));
+  finite = simd_all(finite);
+  if (lane == 0) {
+    peak[simd_group] = m;
+    simd_finite[simd_group] = finite;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  m = peak[0];
+  for (uint i = 1; i < GGUF_ROTATION_THREADS / 32; ++i) m = max(m, peak[i]);
+  const Int8Block block = int8_activation_block(m);
+  for (uint i = 0; i < 4; ++i) {
+    const uint k = column + 4 * tid + i;
+    output[row - column + (k & ~31u) + gguf_decode_int8_position(k & 31u)] =
+        uchar(char(int8_activation_code(x[i], block.inverse)));
+  }
+  if (tid != 0) return;
+  for (uint i = 0; i < GGUF_ROTATION_THREADS / 32; ++i) finite &= simd_finite[i] != 0;
+  device uint *scale = (device uint *)(output + ulong(p.rows) * K) + group.y * (K / GGUF_ROTATION_BLOCK) + group.x;
+  *scale = int8_activation_bits(block.scale, finite);
+}
+
+// Token rows of a PQ2_0 table stored rotated, as D (H r), rounded once. Grid (hidden / GGUF_ROTATION_BLOCK, rows).
+kernel void gguf_embed_rotated_pq20(device const uint *tokens [[buffer(0)]], device const uchar *table [[buffer(1)]],
+                                    device const char *signs [[buffer(2)]], device bfloat *output [[buffer(3)]],
+                                    constant GgufEmbedParams &p [[buffer(4)]],
+                                    uint2 group [[threadgroup_position_in_grid]],
+                                    uint tid [[thread_index_in_threadgroup]]) {
+  using F = GgufEmbedPQ20;
+  threadgroup float values[GGUF_ROTATION_BLOCK];
+  // The runtime validates every token; the guard keeps a direct call inside the table.
+  const uint token = tokens[group.y] < p.vocabulary ? tokens[group.y] : 0;
+  const uint column = group.x * GGUF_ROTATION_BLOCK;
+  device const uchar *row = table + ulong(token) * (p.hidden / F::Weights) * F::Bytes;
+  float4 v;
+  for (uint i = 0; i < 4; ++i) {
+    const uint dim = column + tid + i * GGUF_ROTATION_THREADS;
+    v[i] = F::decode(row + (dim / F::Weights) * F::Bytes, dim);
+  }
+  rotation_butterflies(v, values, tid);
+  for (uint i = 0; i < 4; ++i) {
+    const uint j = tid + i * GGUF_ROTATION_THREADS;
+    output[ulong(group.y) * p.hidden + column + j] = bfloat(values[j] * kRotationScale * float(signs[column + j]));
+  }
+}
+
+// Block sums lie `sums_offset` bytes into the output and, for _f32, low parts `low_offset`.
+// Grid (width / Block, rows), trellis_rotation_threads(Block) threads.
+#define GGUF_ROTATE_BITS_AS(Name, Block, Split)                                                                      \
+  kernel void Name(device const bfloat *input [[buffer(0)]], device const uint *signs [[buffer(1)]],                 \
+                   device uchar *output [[buffer(2)]], constant TrellisRotationParams &p [[buffer(3)]],             \
+                   uint2 group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {        \
+    threadgroup float values[Block];                                                                                  \
+    threadgroup float partial[trellis_rotation_threads(Block) / 32];                                                  \
+    const uint column = group.x * Block;                                                                              \
+    const ulong row = ulong(group.y) * p.width + column;                                                              \
+    const float sum = trellis_rotate_block<Block, Split>(                                                             \
+        [&](uint j) { return float(input[row + j]); }, signs, column, reinterpret_cast<device bfloat *>(output) + row, \
+        reinterpret_cast<device bfloat *>(output + p.low_offset) + row, tid, values, partial);                       \
+    if (tid == 0)                                                                                                     \
+      reinterpret_cast<device float *>(output + p.sums_offset)[ulong(group.y) * (p.width / Block) + group.x] = sum;  \
+  }
+#define GGUF_ROTATE_BITS(Block)                                                                                       \
+  GGUF_ROTATE_BITS_AS(gguf_rotate_bits_b##Block, Block, false)                                                        \
+  GGUF_ROTATE_BITS_AS(gguf_rotate_bits_f32_b##Block, Block, true)
+GGUF_ROTATE_BITS(64)
+GGUF_ROTATE_BITS(128)
+GGUF_ROTATE_BITS(256)
+GGUF_ROTATE_BITS(512)
+GGUF_ROTATE_BITS(1024)
+GGUF_ROTATE_BITS(2048)
+GGUF_ROTATE_BITS(4096)
+#undef GGUF_ROTATE_BITS
+#undef GGUF_ROTATE_BITS_AS
