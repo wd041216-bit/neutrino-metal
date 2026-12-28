@@ -1347,6 +1347,144 @@ kernel void fv51_moe_dn_combine_conv_m1(const device uchar *dn_pay [[buffer(0)]]
   }
 }
 
+// cb128k branchless-XOR fused M=1 MoE down + combine + short_conv (256-thread and 512-thread).
+namespace {
+__attribute__((always_inline)) inline ushort4 trellis_hash4_cb(ushort4 s0, thread ushort4 &h0) {
+  h0 = (s0 ^ (s0 >> 8)) * ushort4(34997u);
+  h0 = (h0 ^ (h0 >> 7)) * ushort4(56109u);
+  ushort4 u0 = h0 ^ (h0 >> 9);
+  return (u0 & ushort4(0x0FFFu)) | ((u0 >> 2) & ushort4(0x3000u));
+}
+__attribute__((always_inline)) inline float trellis_chunk_576_cb_f32(const device uchar *chunk, uint r, uint lane,
+                                                                     const constant half4 *x_chunk,
+                                                                     const constant half4 *cb128k) {
+  float4 a0 = float4(0.0f), a1 = float4(0.0f);
+  trellis_walk_chunk_576_grp(chunk, r, lane,
+                             [&](uint g, ushort4 s0, ushort4 s1, ushort4 s2, ushort4 s3)
+                                 __attribute__((always_inline)) {
+                               auto do4 = [&](ushort4 s, uint xb) __attribute__((always_inline)) {
+                                 ushort4 h;
+                                 ushort4 idx = trellis_hash4_cb(s, h);
+                                 half4 w0 = cb128k[idx.x], w1 = cb128k[idx.y], w2 = cb128k[idx.z], w3 = cb128k[idx.w];
+                                 half4 x0 = as_type<half4>(as_type<ushort4>(x_chunk[xb + 0u]) ^ ushort4(0u, 0u, (h.x & 0x1000u) << 3, (h.x & 0x2000u) << 2));
+                                 half4 x1 = as_type<half4>(as_type<ushort4>(x_chunk[xb + 1u]) ^ ushort4(0u, 0u, (h.y & 0x1000u) << 3, (h.y & 0x2000u) << 2));
+                                 half4 x2 = as_type<half4>(as_type<ushort4>(x_chunk[xb + 2u]) ^ ushort4(0u, 0u, (h.z & 0x1000u) << 3, (h.z & 0x2000u) << 2));
+                                 half4 x3 = as_type<half4>(as_type<ushort4>(x_chunk[xb + 3u]) ^ ushort4(0u, 0u, (h.w & 0x1000u) << 3, (h.w & 0x2000u) << 2));
+                                 a0 = fma(float4(w0), float4(x0), a0); a1 = fma(float4(w1), float4(x1), a1);
+                                 a0 = fma(float4(w2), float4(x2), a0); a1 = fma(float4(w3), float4(x3), a1);
+                               };
+                               do4(s0, g * 16u + 0u); do4(s1, g * 16u + 4u);
+                               do4(s2, g * 16u + 8u); do4(s3, g * 16u + 12u);
+                             });
+  float4 sum = a0 + a1;
+  return sum.x + sum.y + sum.z + sum.w;
+}
+} // namespace
+
+kernel void fv51_moe_dn_combine_conv_m1_cb256(
+    const device uchar *dn_pay [[buffer(0)]], const device half *dn_al [[buffer(1)]],
+    const device uint4 *meta [[buffer(2)]], const device uint *selected_experts [[buffer(3)]],
+    const device float *routing_weights [[buffer(4)]], const constant half4 *dn_rot [[buffer(5)]],
+    const constant half4 *exp_cb128k [[buffer(6)]], const device bfloat *combine_residual [[buffer(7)]],
+    const device float *taps [[buffer(8)]], const device float *conv_residual [[buffer(9)]],
+    device bfloat *output [[buffer(10)]], const device SplashLaneRows *layout [[buffer(11)]],
+    const device SplashTreeRow *tree [[buffer(12)]], device bfloat *tape [[buffer(13)]],
+    constant MoeCombineConvolutionParams &params [[buffer(14)]], constant ulong *lanes [[buffer(15)]],
+    uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]], uint row_blk [[threadgroup_position_in_grid]]) {
+  constexpr int kStateRows = int(SHORT_CONVOLUTION_STATE_ROWS);
+  constant ShortConvolutionParams &p = params.convolution;
+  const SplashLaneRows rows = layout[0];
+  if (rows.rows == 0u || ulong(rows.first) + rows.rows > p.rows) return;
+  const uint col = row_blk * 32u + lane;
+  const uint expert = selected_experts[sg];
+  const uint4 m = meta[expert];
+  const uint r = m.y;
+  const ulong off = ulong(m.w);
+  const device uchar *c0 = dn_pay + off + (ulong(row_blk) * 2ul + 0ul) * ulong(r * 576u);
+  const device uchar *c1 = dn_pay + off + (ulong(row_blk) * 2ul + 1ul) * ulong(r * 576u);
+  const constant half4 *xr = dn_rot + ulong(sg) * 288ul;
+  const float sum0 = trellis_chunk_576_cb_f32(c0, r, lane, xr, exp_cb128k);
+  const float sum1 = trellis_chunk_576_cb_f32(c1, r, lane, xr + 144ul, exp_cb128k);
+  const float scale = float(dn_al[ulong(expert) * 2304ul + ulong(col)]) * kTrellisScale;
+  const bfloat exp_bf = bfloat((sum0 + sum1) * scale);
+  threadgroup float red[8][32];
+  red[sg][lane] = routing_weights[sg] * float(exp_bf);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid < 32u) {
+    float acc = params.combine.residual ? float(combine_residual[ulong(rows.first) * p.channels + ulong(col)]) : 0.0f;
+#pragma unroll
+    for (uint slot = 0u; slot < 8u; ++slot) acc += red[slot][lane];
+    const bfloat own = bfloat(acc);
+    const uint packed = rows.first;
+    const ulong column = p.state_column + ulong(col);
+    tape[ulong(packed) * p.state_stride + column] = own;
+    device const bfloat *state_in = splash_lane_buffer<const bfloat>(lanes, 0u);
+    const auto at = [&](int t) -> bfloat {
+      return t >= 0 ? own : state_in[ulong(kStateRows + t) * p.state_stride + column];
+    };
+    const uint path = tree[packed].ancestors;
+    const int depth = int(tree[packed].depth);
+    const auto back = [&](int k) { return at(short_convolution_back(path, depth, k)); };
+    const float y = short_convolution_y(ShortConvolutionTaps<float>(taps, col), float4(0.0f), own, back(1), back(2),
+                                        back(3), p.divisor);
+    const ulong i = ulong(packed) * p.channels + ulong(col);
+    output[i] = bfloat((p.residual ? conv_residual[i] : 0.0f) + y);
+  }
+}
+
+kernel void fv51_moe_dn_combine_conv_m1_cb512(
+    const device uchar *dn_pay [[buffer(0)]], const device half *dn_al [[buffer(1)]],
+    const device uint4 *meta [[buffer(2)]], const device uint *selected_experts [[buffer(3)]],
+    const device float *routing_weights [[buffer(4)]], const constant half4 *dn_rot [[buffer(5)]],
+    const constant half4 *exp_cb128k [[buffer(6)]], const device bfloat *combine_residual [[buffer(7)]],
+    const device float *taps [[buffer(8)]], const device float *conv_residual [[buffer(9)]],
+    device bfloat *output [[buffer(10)]], const device SplashLaneRows *layout [[buffer(11)]],
+    const device SplashTreeRow *tree [[buffer(12)]], device bfloat *tape [[buffer(13)]],
+    constant MoeCombineConvolutionParams &params [[buffer(14)]], constant ulong *lanes [[buffer(15)]],
+    uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]], uint row_blk [[threadgroup_position_in_grid]]) {
+  constexpr int kStateRows = int(SHORT_CONVOLUTION_STATE_ROWS);
+  constant ShortConvolutionParams &p = params.convolution;
+  const SplashLaneRows rows = layout[0];
+  if (rows.rows == 0u || ulong(rows.first) + rows.rows > p.rows) return;
+  const uint col = row_blk * 32u + lane;
+  const uint slot = sg >> 1, ch = sg & 1u;
+  const uint expert = selected_experts[slot];
+  const uint4 m = meta[expert];
+  const uint r = m.y;
+  const device uchar *chunk = dn_pay + ulong(m.w) + (ulong(row_blk) * 2ul + ulong(ch)) * ulong(r * 576u);
+  const constant half4 *xr = dn_rot + ulong(slot) * 288ul + ulong(ch) * 144ul;
+  threadgroup float red[16][32];
+  red[sg][lane] = trellis_chunk_576_cb_f32(chunk, r, lane, xr, exp_cb128k);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid < 32u) {
+    float acc = params.combine.residual ? float(combine_residual[ulong(rows.first) * p.channels + ulong(col)]) : 0.0f;
+#pragma unroll
+    for (uint s = 0u; s < 8u; ++s) {
+      const uint e_s = selected_experts[s];
+      const float scale = float(dn_al[ulong(e_s) * 2304ul + ulong(col)]) * kTrellisScale;
+      const bfloat exp_bf = bfloat((red[s * 2u][lane] + red[s * 2u + 1u][lane]) * scale);
+      acc += routing_weights[s] * float(exp_bf);
+    }
+    const bfloat own = bfloat(acc);
+    const uint packed = rows.first;
+    const ulong column = p.state_column + ulong(col);
+    tape[ulong(packed) * p.state_stride + column] = own;
+    device const bfloat *state_in = splash_lane_buffer<const bfloat>(lanes, 0u);
+    const auto at = [&](int t) -> bfloat {
+      return t >= 0 ? own : state_in[ulong(kStateRows + t) * p.state_stride + column];
+    };
+    const uint path = tree[packed].ancestors;
+    const int depth = int(tree[packed].depth);
+    const auto back = [&](int k) { return at(short_convolution_back(path, depth, k)); };
+    const float y = short_convolution_y(ShortConvolutionTaps<float>(taps, col), float4(0.0f), own, back(1), back(2),
+                                        back(3), p.divisor);
+    const ulong i = ulong(packed) * p.channels + ulong(col);
+    output[i] = bfloat((p.residual ? conv_residual[i] : 0.0f) + y);
+  }
+}
+
 // k128 NF4 o_proj (4 sgs x 6 groups = 24 exact) for M=1 decode.
 // Grid: (out_cols / 32, rows, 1), TG: (128, 1, 1).
 kernel void fv51_nf4_g128_o_k128(const device uint4 *pay [[buffer(0)]],
