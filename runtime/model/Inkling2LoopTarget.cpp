@@ -399,6 +399,11 @@ void Inkling2LoopTarget::addPrefillExperts(PrefillStep &step, uint32_t applicati
   if (weights_.fv51) {
     const ops::Fv51LayerWeights &fl = weights_.fv51->layers[schedule_.weightLayer(application)];
     ops::Fv51::addMoeRouting(step.graph, fl, step.ffn, *moe(application), step.rows, fv51Scratch_);
+    if (step.rows == 1 && combined &&
+        ops::Fv51::addMoeExpertsAndCombineConvM1(step.graph, *weights_.fv51, fl, step.ffn, *moe(application),
+                                                 *combined, fv51Scratch_)) {
+      return;
+    }
     ops::Fv51::addMoeExperts(step.graph, *weights_.fv51, fl, step.ffn, step.rows, fv51Scratch_);
     ops::MoE::addCombine(step.graph, step.ffn, *moe(application), *step.moe, combined ? &*combined : nullptr);
     return;

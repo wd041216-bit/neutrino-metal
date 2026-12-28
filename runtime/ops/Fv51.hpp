@@ -77,6 +77,7 @@ struct Fv51LayerWeights final {
 
 struct Fv51InklingWeights final {
   metal::MetalBuffer vocabLutI8;
+  metal::MetalBuffer expLutI8;
   metal::MetalBuffer vocabCb128k;
   metal::MetalBuffer expCb128k;
   Fv51EmbedWeights embed;
@@ -91,6 +92,7 @@ struct Fv51Scratch final {
   metal::MetalBuffer moeDnRot; // half[maxRows * 8 * 1152]
   metal::MetalBuffer moeTiles;        // uint4[3 + maxRows * 8 * 3]
   metal::MetalBuffer moeSortedRoutes; // uint32_t[maxRows * 8]
+  metal::MetalBuffer routerCounter;   // atomic uint[4] (zero-init, self-resetting)
   uint32_t maxRows = 0;
 
   [[nodiscard]] static uint64_t requiredBytes(uint32_t maxRows) noexcept;
@@ -120,6 +122,11 @@ struct Fv51 final {
   static void addMoeExperts(metal::CommandGraph &graph, const Fv51InklingWeights &weights,
                             const Fv51LayerWeights &layer, const MoeBuffers &buffers, uint32_t rows,
                             const Fv51Scratch &scratch);
+
+  static bool addMoeExpertsAndCombineConvM1(metal::CommandGraph &graph, const Fv51InklingWeights &weights,
+                                            const Fv51LayerWeights &layer, const MoeBuffers &buffers,
+                                            const BlockMoeWeights &moeWeights, const ShortConvVerify &convolution,
+                                            const Fv51Scratch &scratch);
 
   static void addMessageGates(metal::CommandGraph &graph, const MessageGateBuffers &buffers,
                               std::span<const MessageGateInput> gates, uint32_t hidden);
