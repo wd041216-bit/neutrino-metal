@@ -3,20 +3,29 @@ Copyright 2026 neutrino-metal contributors
 
 This product includes software licensed under the Apache License, Version 2.0:
 
-1. Splash (PR #1489, commit 35bb5db3f2b64168af91e421315cabcb9c434064)
+1. Splash (https://github.com/incoai/splash, PR #1489, commit 35bb5db3f2b64168af91e421315cabcb9c434064)
    Apache License 2.0 — see LICENSE and THIRD_PARTY_NOTICES.
    Portions of runtime/, server/, install/, dev/tools/, dev/benchmarks/, and
    dev/tests/engine/ were extracted from Splash PR #1489 and pruned to retain
    only the Neutrino-2 / FV51 / Inkling-2-Mini / Inkling Vision / DFlash2 path.
 
-2. Modifications in neutrino-metal:
+2. Modifications in neutrino-metal (M1-M6):
    - Standalone build system compiling a Neutrino-only Metal 4 metallib
      (neutrino.metallib), stripping unrelated model families and ANE shaders.
    - Cross-engine numerical parity verifier (neutrino-greedy,
      benchmarks/parity_vs_fermion.py) and profiling harness.
-   - Metal 4 mpp::tensor_ops::matmul2d (MPP) prefill, verify, and
-     expert-bucketed grouped MoE kernels for FV51MAC1 weights
-     (runtime/metal/kernels/shared/fv51_mpp.metal).
+   - Metal 4 mpp::tensor_ops::matmul2d prefill/attention (MPP32/MPP128) and
+     contiguous sorted-route direct-A MoE MPP32 kernels (fv51_mpp.metal).
+   - Single-read multi-block R51/SwiGLU v2 and fused M=1 router+top-k
+     (fv51_fast.metal).
+   - Single-wave LPT V8 MoE (fv51_moe_{topk_group_v8,gu,dn}_any), pairwise
+     NF4/NF3 LUTs, low-register 8-row lmhead_t1/t2/t3 kernels, and branchless
+     XOR trellis decoding.
+   - Compact Hadamard-rotated symmetric 4-bit paged KV cache (Q4Rot,
+     runtime/metal/kernels/common/kv_q4rot.h) cutting KV VRAM by 2.00x.
+   - Adaptive visual token budgeting (--vision-budget auto|fixed,
+     image_url.detail: auto|low|high, multi-image sharing) and isolated
+     OpenAI-compatible server launcher (bin/neutrino-serve, default 127.0.0.1:8088).
 
 3. Model weights notice:
    This repository does NOT include, distribute, or bundle any model weights,

@@ -9,7 +9,7 @@
   "servers": {
     "int8": {
       "kv_format": "int8",
-      "log": "/tmp/neutrino_serve_int8.log",
+      "log": "neutrino_serve_int8.log",
       "models": {
         "object": "list",
         "data": [
@@ -256,7 +256,7 @@
             "has_unified_memory": true
           },
           "model": {
-            "model_name": "/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash/target",
+            "model_name": "<model-root>",
             "maximum_context_tokens": 1010000,
             "attention_layers": 48,
             "kv_heads": 8,
@@ -1296,7 +1296,7 @@
     },
     "q4rot": {
       "kv_format": "q4rot",
-      "log": "/tmp/neutrino_serve_q4rot.log",
+      "log": "neutrino_serve_q4rot.log",
       "models": {
         "object": "list",
         "data": [
@@ -1498,7 +1498,7 @@
             "has_unified_memory": true
           },
           "model": {
-            "model_name": "/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash/target",
+            "model_name": "<model-root>",
             "maximum_context_tokens": 1010000,
             "attention_layers": 48,
             "kv_heads": 8,

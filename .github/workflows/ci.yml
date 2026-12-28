@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-and-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Python test deps
+        run: python3 -m pip install --upgrade pip pillow numpy
+
+      - name: Byte-compile Python sources
+        run: |
+          python3 -m py_compile \
+            benchmarks/*.py \
+            server/*.py \
+            server/dialects/*.py \
+            install/*.py \
+            dev/benchmarks/*.py \
+            dev/tools/*.py \
+            dev/tests/test_adaptive_vision.py
+          bash -n bin/neutrino-serve
+
+      - name: Run adaptive vision unit tests
+        run: python3 dev/tests/test_adaptive_vision.py
+
+      - name: Verify benchmark JSON files parse cleanly
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          files = sorted(Path("benchmarks/results").glob("*.json"))
+          assert files, "expected benchmark JSON artifacts"
+          for p in files:
+              json.loads(p.read_text())
+          print(f"Verified {len(files)} JSON files.")
+          PY
+
+      - name: Check for hardcoded personal paths
+        run: |
+          if git grep -nE '/Users/|/home/[A-Za-z]' -- ':!.github/workflows/ci.yml'; then
+            echo "error: hardcoded user path found in tracked files" >&2
+            exit 1
+          fi
+          echo "Path hygiene OK."

@@ -12,20 +12,20 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORK_SPLASH = Path("/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash")
-TEXT_MODEL_ROOT = Path((WORK_SPLASH / "run/text.path").read_text().strip())
-VISION_MODEL_ROOT = Path((WORK_SPLASH / "run/vision.path").read_text().strip())
-PREFIX_FILE = WORK_SPLASH / "run/prefix.txt"
 
 
-def ensure_gpu_idle() -> None:
-    proc = subprocess.run(["pgrep", "-fl", "app.fermion.neutrino2"], capture_output=True, text=True)
-    if proc.returncode == 0 and proc.stdout.strip():
-        raise RuntimeError(f"Live Fermion service is active; aborting profile:\n{proc.stdout.strip()}")
+def require_path(value: str | None, env_name: str, label: str) -> Path:
+    raw = value or os.environ.get(env_name, "")
+    if not raw:
+        raise SystemExit(f"error: {label} is required (pass CLI flag or set {env_name})")
+    path = Path(raw).expanduser().resolve()
+    if not path.exists():
+        raise SystemExit(f"error: {label} does not exist: {path}")
+    return path
 
 
-def make_prompt(target_len: int, dest: Path) -> Path:
-    base_ids = [int(x) for x in PREFIX_FILE.read_text().split()]
+def make_prompt(prefix_file: Path, target_len: int, dest: Path) -> Path:
+    base_ids = [int(x) for x in prefix_file.read_text().split()]
     if target_len <= len(base_ids):
         out = base_ids[:target_len]
     else:
@@ -81,35 +81,49 @@ def run_profile(args: list[str], env_extra: dict[str, str]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
+    parser.add_argument("--model-root", default=None, help="Prepared text model root (or NEUTRINO_MODEL_ROOT)")
+    parser.add_argument(
+        "--vision-model-root",
+        default=None,
+        help="Prepared vision model root (or NEUTRINO_VISION_MODEL_ROOT)",
+    )
+    parser.add_argument("--prompt-file", default=None, help="Space-separated token IDs file (or NEUTRINO_PROMPT_FILE)")
     parser.add_argument("--metallib", default=str(REPO_ROOT / "build/neutrino.metallib"))
     parser.add_argument("--env-mpp", choices=["auto", "0", "1"], default="auto")
     parser.add_argument("--skip-vision", action="store_true")
     args = parser.parse_args()
 
-    ensure_gpu_idle()
+    text_model_root = require_path(args.model_root, "NEUTRINO_MODEL_ROOT", "--model-root")
+    prefix_file = require_path(args.prompt_file, "NEUTRINO_PROMPT_FILE", "--prompt-file")
+    vision_model_root = None
+    if not args.skip_vision:
+        vision_model_root = require_path(
+            args.vision_model_root, "NEUTRINO_VISION_MODEL_ROOT", "--vision-model-root"
+        )
+
     env_extra = {}
     if args.env_mpp != "auto":
         env_extra["NEUTRINO_FV51_MPP"] = args.env_mpp
 
-    data: dict = {"metallib": args.metallib, "env_mpp": args.env_mpp, "runs": {}}
+    data: dict = {"metallib": os.path.relpath(args.metallib, REPO_ROOT), "env_mpp": args.env_mpp, "runs": {}}
     with tempfile.TemporaryDirectory(prefix="neutrino_prof_") as tmp:
-        p2048 = make_prompt(2048, Path(tmp) / "p2048.txt")
+        p2048 = make_prompt(prefix_file, 2048, Path(tmp) / "p2048.txt")
         runs = [
             (
                 "text_397_m1",
-                [args.metallib, str(TEXT_MODEL_ROOT), "--prompt", str(PREFIX_FILE), "--prompt-tokens", "397", "--step-rows", "1", "--cycles", "4", "--widths", "1", "--kv-format", "int8"],
+                [args.metallib, str(text_model_root), "--prompt", str(prefix_file), "--prompt-tokens", "397", "--step-rows", "1", "--cycles", "4", "--widths", "1", "--kv-format", "int8"],
             ),
             (
                 "text_397_v8",
-                [args.metallib, str(TEXT_MODEL_ROOT), "--prompt", str(PREFIX_FILE), "--prompt-tokens", "397", "--verify-rows", "all", "--cycles", "4", "--widths", "1", "--kv-format", "int8"],
+                [args.metallib, str(text_model_root), "--prompt", str(prefix_file), "--prompt-tokens", "397", "--verify-rows", "all", "--cycles", "4", "--widths", "1", "--kv-format", "int8"],
             ),
             (
                 "text_2048_prefill",
-                [args.metallib, str(TEXT_MODEL_ROOT), "--prompt", str(p2048), "--prompt-tokens", "2048", "--step-rows", "1", "--cycles", "1", "--widths", "1", "--kv-format", "int8"],
+                [args.metallib, str(text_model_root), "--prompt", str(p2048), "--prompt-tokens", "2048", "--step-rows", "1", "--cycles", "1", "--widths", "1", "--kv-format", "int8"],
             ),
         ]
-        if not args.skip_vision:
-            runs.append(("vision", [args.metallib, str(VISION_MODEL_ROOT), "--images", "20x40,20x56,40x60", "--cycles", "5"]))
+        if vision_model_root is not None:
+            runs.append(("vision", [args.metallib, str(vision_model_root), "--images", "20x40,20x56,40x60", "--cycles", "5"]))
         for name, cmd_args in runs:
             print(f"=== Profiling {name} ===", flush=True)
             res = run_profile(cmd_args, env_extra)
@@ -120,7 +134,7 @@ def main() -> int:
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(data, indent=2))
+    out_path.write_text(json.dumps(data, indent=2) + "\n")
     print(f"Saved {out_path}")
     return 0
 

@@ -11,6 +11,7 @@ import os
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -19,17 +20,19 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORK_SPLASH = Path("/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash")
-VISION_MODEL_ROOT = Path((WORK_SPLASH / "run/vision.path").read_text().strip())
 SERVE_BIN = REPO_ROOT / "bin/neutrino-serve"
 PORT = 8088
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-def ensure_gpu_idle() -> None:
-    proc = subprocess.run(["pgrep", "-fl", "app.fermion.neutrino2"], capture_output=True, text=True)
-    if proc.returncode == 0 and proc.stdout.strip():
-        raise RuntimeError(f"Live Fermion service is active; aborting E2E test:\n{proc.stdout.strip()}")
+def require_path(value: str | None, env_name: str, label: str) -> Path:
+    raw = value or os.environ.get(env_name, "")
+    if not raw:
+        raise SystemExit(f"error: {label} is required (pass CLI flag or set {env_name})")
+    path = Path(raw).expanduser().resolve()
+    if not path.exists():
+        raise SystemExit(f"error: {label} does not exist: {path}")
+    return path
 
 
 def port_open(port: int) -> bool:
@@ -137,14 +140,15 @@ def wait_ready(proc: subprocess.Popen, timeout: float = 180.0) -> None:
     raise RuntimeError("server did not become ready in time")
 
 
-def run_suite(kv_fmt: str, image_url: str, full_suite: bool) -> dict:
+def run_suite(kv_fmt: str, vision_model_root: Path, image_url: str, full_suite: bool) -> dict:
     assert not port_open(PORT), f"port {PORT} already in use before starting {kv_fmt}"
-    log_path = Path(f"/tmp/neutrino_serve_{kv_fmt}.log")
+    log_name = f"neutrino_serve_{kv_fmt}.log"
+    log_path = Path(tempfile.gettempdir()) / log_name
     log_file = log_path.open("w")
     cmd = [
         str(SERVE_BIN),
         "--model-root",
-        str(VISION_MODEL_ROOT),
+        str(vision_model_root),
         "--port",
         str(PORT),
         "--kv-format",
@@ -158,7 +162,7 @@ def run_suite(kv_fmt: str, image_url: str, full_suite: bool) -> dict:
     ]
     print(f"=== Starting server ({kv_fmt}) on 127.0.0.1:{PORT} ===", flush=True)
     proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
-    result: dict = {"kv_format": kv_fmt, "log": str(log_path)}
+    result: dict = {"kv_format": kv_fmt, "log": log_name}
     try:
         wait_ready(proc)
         code, models = http_json("/v1/models")
@@ -306,10 +310,17 @@ def run_suite(kv_fmt: str, image_url: str, full_suite: bool) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", default=str(REPO_ROOT / "benchmarks/results/m5_e2e.json"))
+    parser.add_argument("--out", default=str(REPO_ROOT / "benchmarks/results/m6_e2e.json"))
+    parser.add_argument(
+        "--vision-model-root",
+        default=None,
+        help="Prepared vision model root (or NEUTRINO_VISION_MODEL_ROOT)",
+    )
     args = parser.parse_args()
 
-    ensure_gpu_idle()
+    vision_model_root = require_path(
+        args.vision_model_root, "NEUTRINO_VISION_MODEL_ROOT", "--vision-model-root"
+    )
     image_url = make_test_image_url()
     report = {
         "vision_profile_ms": {
@@ -321,8 +332,8 @@ def main() -> int:
         },
         "servers": {},
     }
-    report["servers"]["int8"] = run_suite("int8", image_url, full_suite=True)
-    report["servers"]["q4rot"] = run_suite("q4rot", image_url, full_suite=False)
+    report["servers"]["int8"] = run_suite("int8", vision_model_root, image_url, full_suite=True)
+    report["servers"]["q4rot"] = run_suite("q4rot", vision_model_root, image_url, full_suite=False)
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

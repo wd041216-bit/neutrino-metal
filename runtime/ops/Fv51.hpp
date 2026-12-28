@@ -77,7 +77,6 @@ struct Fv51LayerWeights final {
 
 struct Fv51InklingWeights final {
   metal::MetalBuffer vocabLutI8;
-  metal::MetalBuffer expLutI8;
   metal::MetalBuffer vocabCb128k;
   metal::MetalBuffer expCb128k;
   Fv51EmbedWeights embed;
@@ -123,11 +122,6 @@ struct Fv51 final {
   static void addMoeExperts(metal::CommandGraph &graph, const Fv51InklingWeights &weights,
                             const Fv51LayerWeights &layer, const MoeBuffers &buffers, uint32_t rows,
                             const Fv51Scratch &scratch);
-
-  static bool addMoeExpertsAndCombineConvM1(metal::CommandGraph &graph, const Fv51InklingWeights &weights,
-                                            const Fv51LayerWeights &layer, const MoeBuffers &buffers,
-                                            const BlockMoeWeights &moeWeights, const ShortConvVerify &convolution,
-                                            const Fv51Scratch &scratch);
 
   static void addMessageGates(metal::CommandGraph &graph, const MessageGateBuffers &buffers,
                               std::span<const MessageGateInput> gates, uint32_t hidden);

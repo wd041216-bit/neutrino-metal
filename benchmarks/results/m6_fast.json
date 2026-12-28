@@ -1,5 +1,5 @@
 {
-  "metallib": "/Users/dawei/neutrino-metal/build/neutrino.metallib",
+  "metallib": "build/neutrino.metallib",
   "env_mpp": "auto",
   "runs": {
     "text_397_m1": [

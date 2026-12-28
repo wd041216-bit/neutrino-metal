@@ -6,23 +6,32 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORK_SPLASH = Path("/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash")
-TEXT_MODEL_ROOT = Path((WORK_SPLASH / "run/text.path").read_text().strip())
-PREFIX_FILE = WORK_SPLASH / "run/prefix.txt"
-FERMION_PY = Path("/Users/dawei/.local/share/uv/tools/fermion-research/bin/python")
-FERMION_MODELS = Path.home() / ".fermion/models"
 
 
-def ensure_gpu_idle() -> None:
-    proc = subprocess.run(["pgrep", "-fl", "app.fermion.neutrino2"], capture_output=True, text=True)
-    if proc.returncode == 0 and proc.stdout.strip():
-        raise RuntimeError(f"Live Fermion service is active; aborting benchmark:\n{proc.stdout.strip()}")
+def require_path(value: str | None, env_name: str, label: str) -> Path:
+    raw = value or os.environ.get(env_name, "")
+    if not raw:
+        raise SystemExit(f"error: {label} is required (pass CLI flag or set {env_name})")
+    path = Path(raw).expanduser().resolve()
+    if not path.exists():
+        raise SystemExit(f"error: {label} does not exist: {path}")
+    return path
+
+
+def resolve_fermion_python(value: str | None) -> Path:
+    raw = value or os.environ.get("FERMION_PYTHON", "") or shutil.which("python3") or ""
+    if not raw:
+        raise SystemExit("error: Fermion Python interpreter not found (pass --fermion-python or set FERMION_PYTHON)")
+    path = Path(raw).expanduser().resolve()
+    if not path.exists():
+        raise SystemExit(f"error: --fermion-python does not exist: {path}")
+    return path
 
 
 def make_prompt_tokens(base_ids: list[int], target_len: int) -> list[int]:
@@ -34,19 +43,21 @@ def make_prompt_tokens(base_ids: list[int], target_len: int) -> list[int]:
     body = base_ids[16:-16] if len(base_ids) > 32 else base_ids
     out = list(head)
     while len(out) + len(tail) < target_len:
-        need = target_len - len(tail) - len(out)
+        need = target_len - len(tail) - out.__len__()
         out.extend(body[:need])
     out.extend(tail)
     return out
 
 
-def run_neutrino(prompt_file: Path, max_new_tokens: int, metallib: Path, env_extra: dict[str, str]) -> dict:
+def run_neutrino(
+    prompt_file: Path, max_new_tokens: int, metallib: Path, model_root: Path, env_extra: dict[str, str]
+) -> dict:
     env = os.environ.copy()
     env.update(env_extra)
     cmd = [
         str(REPO_ROOT / "build/engine-tests/neutrino-greedy"),
         str(metallib),
-        str(TEXT_MODEL_ROOT),
+        str(model_root),
         "--prompt",
         str(prompt_file),
         "--max-new-tokens",
@@ -62,7 +73,7 @@ def run_neutrino(prompt_file: Path, max_new_tokens: int, metallib: Path, env_ext
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def run_fermion(prompt_file: Path, max_new_tokens: int) -> dict:
+def run_fermion(prompt_file: Path, max_new_tokens: int, fermion_py: Path, fermion_models: Path) -> dict:
     code = r"""
 import json, sys, time
 from pathlib import Path
@@ -70,7 +81,7 @@ from fermion._neutrino2.engine import ColliderNativeEngine
 
 prompt_ids = [int(x) for x in Path(sys.argv[1]).read_text().split()]
 max_new = int(sys.argv[2])
-m = Path.home() / ".fermion/models"
+m = Path(sys.argv[3])
 eng = ColliderNativeEngine(
     m / "neutrino-2-mac.weights",
     max_seq=262144,
@@ -79,7 +90,6 @@ eng = ColliderNativeEngine(
     quiet=True,
 )
 try:
-    # Warm up small chunk once so cold shader compilation doesn't distort prefill timing.
     _ = eng.prefill_tokens(prompt_ids[:min(64, len(prompt_ids))], True)
     eng.reset() if hasattr(eng, "reset") else None
     t0 = time.perf_counter()
@@ -109,7 +119,11 @@ try:
 finally:
     eng.close()
 """
-    proc = subprocess.run([str(FERMION_PY), "-c", code, str(prompt_file), str(max_new_tokens)], capture_output=True, text=True)
+    proc = subprocess.run(
+        [str(fermion_py), "-c", code, str(prompt_file), str(max_new_tokens), str(fermion_models)],
+        capture_output=True,
+        text=True,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"Fermion runner failed:\n{proc.stderr}\n{proc.stdout}")
     return json.loads(proc.stdout.strip().splitlines()[-1])
@@ -125,13 +139,29 @@ def compare_tokens(a: list[int], b: list[int]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
+    parser.add_argument("--model-root", default=None, help="Prepared text model root (or NEUTRINO_MODEL_ROOT)")
+    parser.add_argument("--prompt-file", default=None, help="Space-separated token IDs file (or NEUTRINO_PROMPT_FILE)")
+    parser.add_argument("--fermion-python", default=None, help="Python executable with fermion installed (or FERMION_PYTHON)")
+    parser.add_argument(
+        "--fermion-models",
+        default=None,
+        help="Directory holding neutrino-2-mac.weights (or FERMION_MODELS, default ~/.fermion/models)",
+    )
     parser.add_argument("--metallib", default=str(REPO_ROOT / "build/neutrino.metallib"))
     parser.add_argument("--skip-fermion", action="store_true")
     parser.add_argument("--env-mpp", choices=["auto", "0", "1"], default="auto")
     args = parser.parse_args()
 
-    ensure_gpu_idle()
-    base_ids = [int(x) for x in PREFIX_FILE.read_text().split()]
+    model_root = require_path(args.model_root, "NEUTRINO_MODEL_ROOT", "--model-root")
+    prefix_file = require_path(args.prompt_file, "NEUTRINO_PROMPT_FILE", "--prompt-file")
+    fermion_py = None
+    fermion_models = Path(os.environ.get("FERMION_MODELS", str(Path.home() / ".fermion/models"))).expanduser()
+    if args.fermion_models:
+        fermion_models = Path(args.fermion_models).expanduser().resolve()
+    if not args.skip_fermion:
+        fermion_py = resolve_fermion_python(args.fermion_python)
+
+    base_ids = [int(x) for x in prefix_file.read_text().split()]
     cases = [
         ("p397", 397, 32),
         ("p2048", 2048, 16),
@@ -141,7 +171,7 @@ def main() -> int:
     if args.env_mpp != "auto":
         env_extra["NEUTRINO_FV51_MPP"] = args.env_mpp
 
-    results = {"metallib": args.metallib, "env_mpp": args.env_mpp, "cases": {}}
+    results = {"metallib": os.path.relpath(args.metallib, REPO_ROOT), "env_mpp": args.env_mpp, "cases": {}}
     with tempfile.TemporaryDirectory(prefix="neutrino_parity_") as tmp:
         tmp_dir = Path(tmp)
         for name, length, max_new in cases:
@@ -149,15 +179,15 @@ def main() -> int:
             pfile = tmp_dir / f"{name}.txt"
             pfile.write_text(" ".join(map(str, ids)))
             print(f"=== Case {name} (prompt={length}, max_new={max_new}) ===", flush=True)
-            n_res = run_neutrino(pfile, max_new, Path(args.metallib), env_extra)
+            n_res = run_neutrino(pfile, max_new, Path(args.metallib), model_root, env_extra)
             entry: dict = {"neutrino": n_res}
             print(
                 f"  neutrino-metal: prefill={n_res['prefill_wall_ms']:.1f}ms ({n_res['prefill_tok_s']:.1f} tok/s), "
                 f"gpu={n_res['prefill_gpu_ms']:.1f}ms, toks={n_res['generated_tokens'][:8]}",
                 flush=True,
             )
-            if not args.skip_fermion:
-                f_res = run_fermion(pfile, max_new)
+            if fermion_py is not None:
+                f_res = run_fermion(pfile, max_new, fermion_py, fermion_models)
                 cmp_res = compare_tokens(n_res["generated_tokens"], f_res["generated_tokens"])
                 entry["fermion"] = f_res
                 entry["parity"] = cmp_res
@@ -171,7 +201,7 @@ def main() -> int:
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(results, indent=2))
+    out_path.write_text(json.dumps(results, indent=2) + "\n")
     print(f"Saved {out_path}")
     return 0
 

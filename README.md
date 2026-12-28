@@ -1,87 +1,93 @@
-# neutrino-metal
+# neutrino-metal: Metal 4 Inference Engine for Neutrino-2 on Apple Silicon
 
-Standalone open-source Metal 4 inference engine for **Neutrino-2** (`FV51MAC1` / `Inkling-2-Mini` architecture) on Apple Silicon (macOS 26.4+, Metal 4.0).
+[![CI](https://github.com/wd041216-bit/neutrino-metal/actions/workflows/ci.yml/badge.svg)](https://github.com/wd041216-bit/neutrino-metal/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Apple%20Silicon-macOS%2026.4%2B%20%C2%B7%20Metal%204.0-111827.svg)](#prerequisites)
 
-Built from the Apache-2.0 Splash PR #1489 FV51 baseline, stripped to the Neutrino-2 runtime, DFlash2 speculative drafting, and Inkling-2-Mini 318M vision tower, with custom Metal 4 `mpp::tensor_ops::matmul2d` prefill/MoE kernels, Hadamard-rotated 4-bit (`Q4Rot`) paged KV cache, adaptive visual token budgeting, and an isolated OpenAI-compatible HTTP server (`127.0.0.1:8088`).
+**English** | [简体中文](README.zh-CN.md)
 
-> **Weights notice:** No model weights, tokenizers, or checkpoints are included in this repo. Load your own locally staged `neutrino-2-mac.weights`, DFlash2 draft, and Inkling-2-Mini vision tower at runtime. See [NOTICE](NOTICE) for license attribution (Apache-2.0 code; Fermion Community License 1.1 applies to Neutrino-2 weights).
+`neutrino-metal` is a standalone Apache-2.0 **Metal 4** inference engine for **Neutrino-2** (`FV51MAC1` / `Inkling-2-Mini` MoE vision-language model) on **Apple Silicon**. The GPU hot path runs in native C++/Objective-C++ and Metal 4 shaders with no Python runtime; Python runs only the optional OpenAI-compatible HTTP server and benchmark scripts. On an M4 Max (32-core GPU, 36 GB), it reaches **853.8 tok/s prefill at 2K** (`1.29x` vs Fermion `0.3.39`) and **828.3 tok/s at 8K** (`1.35x` vs Fermion `0.3.39`) with exact greedy parity on tested tokens. With **DFlash2 speculative decoding**, HTTP SSE decode reaches **149.9 tok/s** (`196.9-221.7 tok/s` in CLI). Enabling **Q4Rot** 4-bit KV cache halves KV memory at `+1.8-2.5 ms` per single-step `B1` decode.
 
-## Benchmark Dashboard (Apple M4 Max 32-core GPU, 36 GB, ~345 GB/s)
+![neutrino-metal M6 Benchmarks on Apple M4 Max](docs/assets/benchmarks-m4max.svg)
 
-### Prefill vs Fermion `0.3.39` (100% Exact Greedy Parity Across All Cases)
+> **Weights notice:** This repository excludes model weights, tokenizers, draft checkpoints, and vision weights. Stage your own `neutrino-2-mac.weights`, DFlash2 draft, and Inkling-2-Mini vision tower on disk before running. Neutrino-2 weights use the Fermion Community License 1.1; this engine code uses Apache-2.0 (see [NOTICE](NOTICE)).
 
-| Prompt | M1 Baseline | Fermion `0.3.39` | M2 Tuned (`matmul2d`) | M3 (`R51_V2`) | M3.5 (`7f08576`) | M6 (`m6_parity.json`) | Speedup vs Fermion / M1 | Parity |
+## Key Features: Metal 4 MoE, DFlash2 Speculative Decoding, and Q4Rot KV Cache
+
+- **Custom Metal 4 `matmul2d` (MPP) kernels:** Attention projections use `MPP32`/`MPP128` (`~10.2-11.0 TFLOP/s` on M4 Max); MoE uses contiguous sorted-route direct-A `MPP32` (`~8.2 TFLOP/s`).
+- **Single-wave LPT V8 MoE verification:** Parallel 4-SIMD-group top-8 routing + grouping feeds a single indirect `4r -> 2r -> 1r` wave, cutting **144 dispatches per DFlash2 V8 verify step** (`1,119 -> 975`: 96 indirect + 48 direct).
+- **DFlash2 speculative decoding on by default:** Both `neutrino-greedy` (`--step-rows auto`) and `bin/neutrino-serve` (`--verify-rows auto`) default to speculative decoding with exact greedy verification (verify ceiling is 16 rows).
+- **Q4Rot 4-bit paged KV cache (`--kv-format q4rot`):** Orthogonal 128-point Walsh-Hadamard rotation in registers with symmetric signed `int4` storage halves KV memory (`66 B` vs `132 B` per token-head), keeps `100%` `B1` greedy agreement on short continuations and `4/4` needle passkey recall at 16K/32K, and adds `+1.8-2.5 ms` per `B1` decode step.
+- **Native Inkling 318M vision + adaptive visual token budget:** Scores image edge complexity in `<2 ms` on CPU, honors OpenAI `image_url.detail` (`auto`, `low`, `high`), and shares token budgets across multi-image prompts.
+- **Isolated OpenAI-compatible server (`bin/neutrino-serve`):** Binds to `127.0.0.1:8088` and refuses port `8000` so you can run it beside an existing local service.
+
+## Benchmarks (Apple M4 Max, 32-core GPU, 36 GB, ~345 GB/s)
+
+Measured on macOS 27.0.1, Metal 4.0. M6 results in `benchmarks/results/m6_*.json` were captured at commit `5c55aa3` (before the path-cleanup and dead-kernel-pruning commit).
+
+### Prefill vs Fermion `0.3.39` (Exact Greedy Parity on Tested Tokens)
+
+| Prompt | M1 Baseline | Fermion `0.3.39` | M2 (`matmul2d`) | M3 (`R51_V2`) | M3.5 (`7f08576`) | M6 (`m6_parity.json`) | Speedup vs Fermion / M1 | Parity |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| **`p397`** | `1,369.3 ms` (`289.9 t/s`) | `585.3 ms` (`678.3 t/s`) | `641.7 ms` (`618.7 t/s`) | `620.1 ms` (`640.2 t/s`) | `554.6 ms` (`715.9 t/s`) | **`554.2 ms` (`716.4 t/s`)** | **1.06× / 2.47×** | `32/32` (`100%`) |
-| **`p2048`** | `6,873.1 ms` (`298.0 t/s`) | `3,084.1 ms` (`664.0 t/s`) | `2,859.4 ms` (`716.2 t/s`) | `2,734.5 ms` (`749.0 t/s`) | `2,429.4 ms` (`843.0 t/s`) | **`2,398.6 ms` (`853.8 t/s`)** | **1.29× / 2.87×** | `16/16` (`100%`) |
-| **`p8192`** | `27,662.8 ms` (`296.1 t/s`) | `13,324.0 ms` (`614.8 t/s`) | `11,648.3 ms` (`703.3 t/s`) | `11,179.3 ms` (`732.8 t/s`) | `9,976.8 ms` (`821.1 t/s`) | **`9,890.3 ms` (`828.3 t/s`)** | **1.35× / 2.80×** | `4/4` (`100%`) |
+| `p397` | `1,369.3 ms` (`289.9 t/s`) | `585.3 ms` (`678.3 t/s`) | `641.7 ms` (`618.7 t/s`) | `620.1 ms` (`640.2 t/s`) | `554.6 ms` (`715.9 t/s`) | **`554.2 ms` (`716.4 t/s`)** | **1.06x / 2.47x** | `32/32` |
+| `p2048` | `6,873.1 ms` (`298.0 t/s`) | `3,084.1 ms` (`664.0 t/s`) | `2,859.4 ms` (`716.2 t/s`) | `2,734.5 ms` (`749.0 t/s`) | `2,429.4 ms` (`843.0 t/s`) | **`2,398.6 ms` (`853.8 t/s`)** | **1.29x / 2.87x** | `16/16` |
+| `p8192` | `27,662.8 ms` (`296.1 t/s`) | `13,324.0 ms` (`614.8 t/s`) | `11,648.3 ms` (`703.3 t/s`) | `11,179.3 ms` (`732.8 t/s`) | `9,976.8 ms` (`821.1 t/s`) | **`9,890.3 ms` (`828.3 t/s`)** | **1.35x / 2.80x** | `4/4` |
 
-- Per-kernel `text_2048_prefill`: attention linear `MPP128` reaches `~10.2–11.0 TFLOP/s` (`qkv=298 ms`, `o=137 ms`, `kv_nf5=68 ms`); contiguous sorted-route direct-A MoE `MPP32` reaches `~8.2 TFLOP/s` (`gu=1,037 ms`, `dn=530 ms`).
-- Single-step `decode-profile` (`text_397`, `int8`, `m6_fast.json`):
-  - **B1 decode**: `17.66 ms` (`926` dispatches; active weight floor at 345 GB/s is `~4.6–4.7 ms`).
-  - **V8 verify**: **`45.28 ms` (`975` dispatches)** — down from `49.16 ms` (`1,119` dispatches, M3.5) / `48.37 ms` (`legacy`), eliminating **192 indirect dispatches & full-GPU barriers** per V8 step via single-wave LPT `fv51_moe_{topk_group_v8,gu,dn}_any` (`gu_any=17.450 ms`, `dn_any=10.628 ms`, `topk_group_v8_any=0.507 ms`), pairwise `kNf4H2[256]` folded into `fv51_nf4_g128_o_m` (`1.676 ms`), low-reg `fv51_lmhead_t2_nf3_m8` (`kNf3H2[64]`, `1.045 ms`), and 8-row `fv51_lmhead_t3_trellis_m8` (`0.800 ms`).
-- **Lossless DFlash2 CLI (`neutrino-greedy`, default `--step-rows auto` vs `--step-rows 1`, `int8`)**:
-  - `p397` (`64` tok): exact `64/64`, `avg_cyc=45.70 ms`, `9.00 tok/cyc` → **`196.9 tok/s`**
-  - `p2048` (`32` tok): exact `32/32`, `avg_cyc=46.62 ms`, `10.33 tok/cyc` → **`221.7 tok/s`**
-- **Live HTTP E2E with DFlash2 speculative decoding (`127.0.0.1:8088`, `m6_e2e.json`)**:
-  - `int8`: **`149.9 tok/s`** SSE decode (`TTFT 92.0 ms`, `124` completion tokens; up from `141.0 tok/s` in M5); vision `auto` (`446` tok) & `low` (`309` tok) PASS.
-  - `q4rot`: **`140.5 tok/s`** SSE decode (`TTFT 153.2 ms`, `129` completion tokens); vision `auto` (`446` tok) PASS.
+Note: single-step non-speculative `B1` decode in `m6_parity.json` is faster in Fermion `0.3.39` (`13.5-13.9 ms` median) than in `neutrino-metal` (`17.4-18.3 ms` median). No Fermion speculative-decode baseline was measured.
 
-### M4 Compact Rotated 4-bit KV Cache (`--kv-format q4rot`)
+### Decode Throughput (DFlash2 Speculative Decoding On by Default)
 
-Orthogonal in-register 128-pt Walsh-Hadamard transform (`H_128`) on clipped `K`, RMS-normed `V`, `Q` stage, and `O` finish; symmetric signed `int4 [-7..+7]` + `half` scale (`66 B/tok-head` vs `132 B` `int8` = exact **2.00× VRAM cut**).
+| Workload | Mode | Throughput | Latency / Notes | Source |
+|---|---|---:|---|---|
+| Raw single-step `B1` (`text_397_m1`) | `--step-rows 1`, `int8` | **`56.6 tok/s`** | `17.66 ms/tok` fused (`19.84 ms` replay, `926` dispatches; `~4.6-4.7 ms` weight floor @ 345 GB/s) | `m6_fast.json` |
+| DFlash2 verify step (`text_397_v8`) | `--verify-rows all` (`V8`), `int8` | n/a | **`45.28 ms` fused** (`47.35 ms` replay, **`975` dispatches**; down from `49.16 ms` / `1,119` in M3.5) | `m6_fast.json` |
+| Live HTTP SSE (`127.0.0.1:8088`) | `auto`, `q4rot` | **`140.5 tok/s`** | Cold prefix (`cached_tokens=0`), `TTFT 153.2 ms`, `129` tok; suite aggregate `138.4 tok/s` | `m6_e2e.json` |
+| Live HTTP SSE (`127.0.0.1:8088`) | `auto`, `int8` | **`149.9 tok/s`** | Warm prefix (`cached_tokens=32`), `TTFT 92.0 ms`, `124` tok; suite aggregate `116.9 tok/s` | `m6_e2e.json` |
+| CLI `neutrino-greedy` (`p397`, 64 tok) | `auto`, `int8` | **`196.9 tok/s`** | `avg_cyc=45.70 ms`, `9.00 tok/cyc`, exact `64/64` vs `B1` | M6 CLI run |
+| CLI `neutrino-greedy` (`p2048`, 32 tok) | `auto`, `int8` | **`221.7 tok/s`** | `avg_cyc=46.62 ms`, `10.33 tok/cyc`, exact `32/32` vs `B1` | M6 CLI run |
+
+### Q4Rot 4-bit Paged KV Cache (`--kv-format q4rot`)
+
+Orthogonal in-register 128-point Walsh-Hadamard transform (`H_128`) on clipped `K`, RMS-normed `V`, `Q` stage, and `O` finish; symmetric signed `int4 [-7..+7]` plus `half` scale (`m4_kv.json`, all `--step-rows 1`).
 
 | Metric | `int8` | `q4rot` | Delta |
 |---|---:|---:|---|
-| Bytes / token-head | `132 B` | **`66 B`** | **2.00× smaller** |
-| Hybrid active KV @ 262K (8 full + 40 sliding `w=1023`) | `4.516 GB` | **`2.258 GB`** | **-2.258 GB (2.00×)** |
-| Dense unwindowed upper bound @ 262K (48 full) | `26.575 GB` | **`13.288 GB`** | **-13.288 GB (2.00×)** |
-| Greedy agreement (`p397` / `p2048` / `p8192`) | ref | `32/32`, `16/16`, `16/16` | **100% exact** |
-| Needle-in-a-haystack recall (16K & 32K, 25% & 75% depth) | `4/4 PASS` | **`4/4 PASS`** | **100% recall** |
-| Long-context `B1` decode (`4K` / `16K` / `32K`) | `18.21 / 19.35 / 20.28 ms` | `19.98 / 21.23 / 22.78 ms` | `+1.8–2.5 ms` |
+| Bytes / token-head | `132 B` | **`66 B`** | **2.00x smaller** |
+| Hybrid active KV @ 262K (8 full + 40 `w=1023`) | `4.52 GB` | **`2.26 GB`** | **-2.26 GB (2.00x)** |
+| Dense upper bound @ 262K (48 full) | `26.58 GB` | **`13.29 GB`** | **-13.29 GB (2.00x)** |
+| Greedy agreement (`p397` / `p2048` / `p8192`, `B1`) | ref | `32/32`, `16/16`, `16/16` | **100% exact** |
+| Needle passkey recall (16K & 32K, 25% & 75% depth) | `4/4 PASS` | **`4/4 PASS`** | **100% recall** (post-key prose differs) |
+| Long-context `B1` decode (`4K` / `16K` / `32K`) | `18.21 / 19.35 / 20.28 ms` | `19.98 / 21.23 / 22.78 ms` | `+1.8-2.5 ms` |
 
-### M5 Native Inkling 318M Vision & Adaptive Visual Token Budget
+`4K`/`16K` latencies use `decode-profile` (`fused_ms`); `32K` uses `neutrino-greedy` median `decode_gpu_ms`. Under `q4rot`, attention kernels run `1.64-1.99x` slower and long-context prefill slows slightly (`p8192`: `-1.8%`, `32K`: `-2.7%`).
+
+### Native Inkling 318M Vision & Adaptive Visual Token Budget
 
 | Patch Grid | Patches | Merged Tokens | Fused Encode (`decode-profile`) |
 |---|---:|---:|---:|
-| `20×40` | `800` | `200` | `55.38 ms` |
-| `20×56` | `1,120` | `280` | `76.98 ms` |
-| `48×48` | `2,304` | `576` | `187.26 ms` |
-| `40×60` | `2,400` | `600` | `191.12 ms` |
-| `64×64` | `4,096` | `1,024` | `402.35 ms` |
+| `20x40` | `800` | `200` | `55.38 ms` |
+| `20x56` | `1,120` | `280` | `76.98 ms` |
+| `48x48` | `2,304` | `576` | `187.26 ms` |
+| `40x60` | `2,400` | `600` | `191.12 ms` |
+| `64x64` | `4,096` | `1,024` | `402.35 ms` |
 
-- `--vision-budget auto` (default) scores edge/gradient density on a ≤256 px thumbnail (<2 ms CPU) and caps smooth images at `576` tokens, UI/slides at `1,024` tokens, and dense OCR/code up to `2,048+` tokens; OpenAI `image_url.detail: "low"` caps at `256` tokens and `"high"` uses the full `--max-image-pixels` ceiling. Multi-image turns share budget down to a `256`-token floor per image.
-- Verified live on `127.0.0.1:8088`: synthetic `"CODE 749"` + geometric shapes recognized accurately under both `detail: "auto"` (`446` prompt tokens) and `detail: "low"` (`309` prompt tokens, `-137` tokens saved).
+`--vision-budget auto` (default) caps smooth images at `576` tokens, UI/slides at `1,024`, and dense OCR/code at `2,048+`. Passing OpenAI `image_url.detail: "low"` caps at `256` tokens (`446 -> 309` prompt tokens on the live `CODE 749` E2E image test, preserving recognition). Multi-image turns share budget down to a `256`-token floor per image.
 
-### M6 DFlash2 Speculative Decode Push & M4 Max Roof Characterization
+## Quick Start
 
-- **Single-wave LPT V8 MoE (`NEUTRINO_FV51_MOE_V8_MODE=any`, default):** Parallel 4-SG top-8 routing + grouping (`fv51_moe_topk_group_v8_any`, 0 TG barriers inside top-8) feeding single-wave `4r → 2r → 1r` LPT indirect dispatches (`fv51_moe_gu_any`, `fv51_moe_dn_any` with mandatory FP32 accumulators). Cuts V8 `gu+dn` from `32.45 → 28.08 ms` and drops V8 dispatches to `975`.
-- **Pairwise NF4/NF3 LUTs & 8-row LM-heads:** Folded `kNf4H2[256]` (1 KB) into `fv51_nf4_g128_o_m` (`1.676 ms`, `-4.4%` vs `1.755 ms`, bit-exact); low-reg `fv51_lmhead_t2_nf3_m8` (`kNf3H2[64]`, `1.003–1.045 ms`, `-6.5%`, exact); 8-row `fv51_lmhead_t3_trellis_m8` (`0.800 ms`, `-11.1%`, exact across `r={5,7,8,9}`).
-- **M4 Max Trellis codebook L1 optimum = exact `128 KB` (`cb128k`, `constant` space):**
-  - Smaller ALU-heavy codebooks lose: `lut4k` (`2.06×`), `cb16k_i8` (`1.80×`), `cb32k` (`1.15×`).
-  - Larger codebooks thrash L1: `cb256k` (`1.61×`), `cb512k` (`2.8×`, `91.5–92.8 ms` V8).
-  - Non-constant placements lose: `device cb128k` on `4r` (`1.36×`), `texture2d`/`texture_buffer` (`3.5×`).
-- **Rejected experiments (measured, do not re-apply):**
-  - Single-wave `any8` (`8r → 4r → 2r → 1r`): `+2.5 ms` slower than `any` despite faster isolated `8r` tiles — Metal allocates the max register count across branches in one PSO, hurting occupancy on `1r/2r/4r` tiles.
-  - `Q4Rot Form<8, 4>` in shared `RelativeAttentionScratch`: boosted `M=1` `4K w1023` by **`-24.1%`**, but grew TG memory `24,208 → 32,400 B` and regressed `V8` `4K` `full` attention by `+0.313 ms` (`2 → 1` TG/core). **M6.5 opportunity:** split `Form<8, 4>` into a standalone `M=1`-only kernel.
-  - Also rejected: `kNf5H2[1024]`, `R51_V2` at `rows=8`, `MPP8`/split-K attention, `attn_*_m8`, `reg8`, `moe mpp v4_m32`.
+### Prerequisites
 
-## Milestones
+- Apple Silicon Mac (tested on M4 Max 32-core / 36 GB)
+- macOS 26.4+ with Metal 4.0 support
+- Xcode Command Line Tools (`clang++`, `metal`, `metallib`)
+- Python 3.11+ with `tokenizers`, `pillow`, `numpy`, and `jinja2` (for the HTTP server and benchmark scripts)
 
-- **M1 (`2fd150f`):** Standalone repo, pruned `neutrino.metallib`, parity verifier vs Fermion `0.3.39`, baseline `decode-profile`.
-- **M2 (`8a69122`):** Metal 4 `matmul2d` FV51 prefill/verify kernels (`nf4_g128`, `nf5_g64`) + grouped MoE GEMM (`gu` / `dn`).
-- **M3 (`97de642`):** Single-read multi-block `R51_V2` & `swiglu_r51_v2`, fused M=1 router+top-k (`-48` dispatches); rejected `LUT4K`/`TGLUT`/`K128` via A/B.
-- **M3.5 (`8b70b0a`, `7f08576`):** Contiguous sorted-route direct-A MoE `MPP32`, attention `MPP128` (`rows >= 512`), 8-row `lmhead_t1_nf4_m8`, branchless XOR trellis.
-- **M4 (`3273657`):** Compact Hadamard-rotated 4-bit `Q4Rot` paged KV cache (`2.00×` VRAM cut, `4/4` 16K/32K needle recall).
-- **M5 (`521138d`):** Native Inkling 318M vision + adaptive visual token budget + isolated OpenAI-compatible HTTP server (`bin/neutrino-serve`, `127.0.0.1:8088`).
-- **M6:** Single-wave LPT V8 MoE (`any`), pairwise NF4/NF3 LUTs, low-reg `lmhead_t2_nf3_m8`, 8-row `lmhead_t3_trellis_m8`, and M4 Max `cb128k` L1 roof characterization (`V8 45.28 ms` / `975` dispatches, CLI DFlash2 `196.9–221.7 tok/s`, live HTTP `int8 149.9 tok/s`).
-
-## Build & Verification
-
-Requires Apple Silicon Mac, Xcode command line tools (`clang++`, `metal`, `metallib`), and macOS 26.4+.
+### Build & Verify (No Weights Needed)
 
 ```bash
-make -j14 all tests bench
+git clone https://github.com/wd041216-bit/neutrino-metal.git
+cd neutrino-metal
+make -j all tests bench
 
 MTL_SHADER_VALIDATION=1 ./build/engine-tests/fv51 build/neutrino.metallib
 MTL_SHADER_VALIDATION=1 ./build/engine-tests/relative-attention build/neutrino.metallib
@@ -89,7 +95,7 @@ MTL_SHADER_VALIDATION=1 ./build/engine-tests/inkling-vision-metal build/neutrino
 python3 dev/tests/test_adaptive_vision.py
 ```
 
-## Run the Isolated OpenAI-Compatible Server (`127.0.0.1:8088`)
+### Run the OpenAI-Compatible Server (`127.0.0.1:8088`)
 
 ```bash
 ./bin/neutrino-serve \
@@ -101,15 +107,94 @@ python3 dev/tests/test_adaptive_vision.py
   --max-context 65536
 ```
 
-`bin/neutrino-serve` binds strictly to `127.0.0.1:8088` by default, enables DFlash2 speculative decoding by default (`--verify-rows auto`, overridable to `all` to verify 8 drafted rows per cycle), and refuses port `8000` so it never collides with an existing Fermion service. `neutrino-greedy` also defaults to DFlash2 speculative decoding (`--step-rows auto`; pass `--step-rows 1` for raw M=1 measurements).
+`bin/neutrino-serve` accepts `NEUTRINO_PYTHON` if your dependencies are in a virtualenv other than `.venv/`. It defaults to `--kv-format int8` and refuses port `8000` to avoid colliding with a running Fermion instance. Use `--verify-rows all` to verify all available drafted rows per cycle, or pass `--step-rows 1` to `build/engine-tests/neutrino-greedy` for raw `M=1` numbers.
 
-## Benchmarks & Tuning Flags
+### Reproducing Benchmarks
 
 ```bash
-python3 benchmarks/run_profile.py --out benchmarks/results/m6_fast.json --skip-vision
-python3 benchmarks/parity_vs_fermion.py --out benchmarks/results/m6_parity.json
-python3 benchmarks/eval_q4rot.py --out benchmarks/results/m4_kv.json
-python3 benchmarks/e2e_server_test.py --out benchmarks/results/m6_e2e.json
+export NEUTRINO_MODEL_ROOT=/path/to/prepared-text-model
+export NEUTRINO_VISION_MODEL_ROOT=/path/to/prepared-vision-model
+export NEUTRINO_PROMPT_FILE=/path/to/prompt_token_ids.txt
+
+python3 benchmarks/run_profile.py --skip-vision --out benchmarks/results/local_fast.local.json
+python3 benchmarks/parity_vs_fermion.py --skip-fermion --out benchmarks/results/local_parity.local.json
+python3 benchmarks/eval_q4rot.py --out benchmarks/results/local_kv.local.json
+python3 benchmarks/e2e_server_test.py --out benchmarks/results/local_e2e.local.json
 ```
 
-Useful env toggles in `runtime/ops/Fv51.cpp`: `NEUTRINO_FV51_MOE_V8_MODE` (`any|legacy`, default `any`), `NEUTRINO_FV51_MPP` (`0|1`), `NEUTRINO_FV51_MPP128` (`0|1`), `NEUTRINO_FV51_ATTN_MPP_MINR` (default `17`), `NEUTRINO_FV51_MOE_DIRECT` (`0|1`), `NEUTRINO_FV51_LMHEAD_M8` (`0|1`, default `1`), `NEUTRINO_FV51_LMHEAD_T2_M8` (`0|1`, default `1`), `NEUTRINO_FV51_LMHEAD_T3_M8` (`0|1`, default `1`). Opt-in non-winners kept default-off for experimentation: `NEUTRINO_FV51_PF8`, `NEUTRINO_FV51_DN_FUSE` (`0|256|512`), `NEUTRINO_FV51_MSG_WIDE` (`0|1|2`).
+Pass `--fermion-python /path/to/fermion/bin/python` (and drop `--skip-fermion`) to cross-check token parity against Fermion.
+
+## Architecture & M4 Max Hardware Roof Findings
+
+### Active Optimization Stack (M1-M6)
+
+1. **Prefill & large-batch rotations:** `fv51_attn_qkv_nf4_mpp{,128}`, `fv51_nf4_g128_o_mpp{,128}`, `fv51_attn_kv_nf5_mpp{,128}` (`rows >= 17` / `>= 512`), contiguous sorted-route direct-A MoE `MPP32` (`fv51_moe_group_tiles_v4_m32`, `fv51_moe_gather_sorted_x`, `fv51_moe_{gu,dn}_mpp32_direct`), single-read `fv51_r51_{qkv_2304,3072}_v2` (`rows >= 32`), and `fv51_moe_swiglu_r51_v2` (`totalRoutes >= 32`, i.e., `rows >= 4`, active in both V8 verify and prefill).
+2. **Decode `M=1`:** Fused `fv51_moe_r51_router_topk_m1` (`-48` dispatches per token using `coherent(device)` and `split_reduce.h`).
+3. **Verify `V8` (`2 <= rows <= 16`):** Single-wave LPT `fv51_moe_topk_group_v8_any` + `fv51_moe_{gu,dn}_any` (mandatory FP32 accumulators in `dn_any`; `m35_fast.json -> m6_fast.json` cuts `gu+dn` `32.03 -> 28.08 ms`, `-12.3%`), pairwise `kNf4H2[256]` in `fv51_nf4_g128_o_m` (`1.775 -> 1.676 ms`, `-5.6%`), low-reg `fv51_lmhead_t2_nf3_m8` (`kNf3H2[64]`, `1.074 -> 1.045 ms` across 2 calls, `-2.7%`), and 8-row `fv51_lmhead_t3_trellis_m8` (`0.901 -> 0.800 ms` per call, `-11.2%`).
+4. **Branchless XOR Trellis:** Eliminates sign-flip divergence in `trellis_acc4_1r` (`fv51_mpp.metal`) and `trellis_acc4_2r` (`fv51.metal`, `fv51_mpp.metal`).
+
+Runtime A/B toggles in `runtime/ops/Fv51.cpp`: `NEUTRINO_FV51_MPP` (`0|1`, default `1`) and `NEUTRINO_FV51_MOE_V8_MODE` (`any|legacy`, default `any`).
+
+### Trellis Codebook L1 Roof on M4 Max
+
+| Placement / Size | Relative Speed vs `cb128k` | Bottleneck |
+|---|---:|---|
+| **`cb128k` (`128 KB`, `constant`)** | **`1.00x` (optimum)** | Fits M4 Max constant/L1 cache |
+| `cb32k` (`32 KB`, `constant`) | `1.15x` slower | Extra sign-flip ALU |
+| `device cb128k` (`4r`) | `1.36x` slower | Bypasses constant path |
+| `cb256k` (`256 KB`, `constant`) | `1.61x` slower | L1 cache pressure |
+| `cb16k_i8` (`16 KB`, `constant`) | `1.80x` slower | Unpack ALU bound |
+| `lut4k` (`4 KB`, `constant`) | `2.06x` slower | Unpack ALU bound |
+| `cb512k` (`512 KB`, `constant`/`device`) | `2.8x` slower | Thrashes L1 (`91.5-92.8 ms` V8) |
+| `texture2d` / `texture_buffer` | `3.5x` slower | Sampler latency |
+
+### Rejected Experiments (Measured, Do Not Re-Apply)
+
+- **Single-wave `any8` (`8r -> 4r -> 2r -> 1r`):** `+2.5 ms` slower than `any`. Metal allocates the maximum register count across all branches inside one PSO, cutting occupancy for `1r/2r/4r` tiles.
+- **`Q4Rot Form<8, 4>` in shared `RelativeAttentionScratch`:** Cut `M=1` `4K w1023` by `24.1%`, but increased TG memory from `24,208 B` to `32,400 B` and regressed `V8` `4K full` attention by `+0.313 ms` (`2 -> 1` TG/core). Potential follow-up: split `Form<8, 4>` into an `M=1`-only kernel.
+- **Other losing micro-opts pruned from the tree:** `kNf5H2[1024]`, `R51_V2` at `rows=8`, `MPP8`/split-K attention at `rows=8`, `attn_*_m8`, `PF8`, `DN_FUSE`, `MSG_WIDE`, `LUT4K`/`TGLUT`, `K128`, `m64`/`m128` direct MoE MPP.
+
+## Limitations & Trade-offs
+
+- **macOS 26.4+ only:** Prefill and MoE kernels require Metal 4.0 `matmul2d`; older macOS releases cannot compile or run them.
+- **Single-hardware tuning:** We tuned and measured every benchmark and L1 cache table on one M4 Max (32-core GPU, 36 GB). Other Apple Silicon chips may prefer different tile sizes.
+- **Fermion `B1` lead:** Raw non-speculative `B1` decode is faster in Fermion `0.3.39` (`13.5-13.9 ms`) than here (`17.4-18.3 ms`); we have not benchmarked Fermion speculative decoding.
+- **No bundled weights:** Obtain and stage Neutrino-2 text, DFlash2 draft, and Inkling-2-Mini vision weights under their own licenses.
+- **Python required for HTTP serving:** The GPU hot path is pure C++/Objective-C++ and Metal 4, while `bin/neutrino-serve` and the benchmark scripts require Python 3.11+.
+- **CPU-only CI:** `.github/workflows/ci.yml` runs on `ubuntu-latest` (Python syntax, adaptive vision unit tests, benchmark JSON parsing, and path checks). It does not compile Metal shaders or run GPU tests.
+- **Draft-dependent decode speed:** DFlash2 throughput drops when prompt content reduces draft acceptance, and HTTP SSE adds framing and chat-template overhead compared to CLI runs.
+- **Small parity sample:** `m6_parity.json` checks one tiled prompt (`32` tokens at `p397`, `16` at `p2048`, `4` at `p8192`).
+
+## Milestones
+
+- **M1 (`2fd150f`):** Standalone repo, Neutrino-only Metal 4 build, parity verifier vs Fermion `0.3.39`, baseline profiler.
+- **M2 (`8a69122`):** Metal 4 `matmul2d` MPP prefill and grouped MoE kernels.
+- **M3 (`97de642`):** Single-read `R51_V2` / `swiglu_r51_v2` and fused `M=1` router+top-k (`-48` dispatches).
+- **M3.5 (`8b70b0a`, `7f08576`):** Contiguous sorted-route direct-A MoE `MPP32`, attention `MPP128` (`rows >= 512`), `lmhead_t1_nf4_m8`, branchless XOR trellis.
+- **M4 (`3273657`):** Compact Hadamard-rotated 4-bit `Q4Rot` paged KV cache (`2.00x` VRAM cut, `4/4` 16K/32K needle recall).
+- **M5 (`521138d`):** Native Inkling 318M vision, adaptive visual token budget, isolated HTTP server (`127.0.0.1:8088`).
+- **M6 (`5c55aa3`):** Single-wave LPT V8 MoE (`any`), pairwise NF4/NF3 LUTs, 8-row `lmhead_t2/t3`, `cb128k` L1 roof characterization.
+
+## FAQ
+
+**Why does `neutrino-metal` require macOS 26.4+ and Metal 4.0?**
+The prefill and MoE kernels use `mpp::tensor_ops::matmul2d` from Metal Performance Primitives (`-std=metal4.0`). Earlier macOS versions lack the Metal 4 compiler and tensor ops API.
+
+**Where do I get Neutrino-2 weights, and can you include them?**
+This repo cannot distribute Neutrino-2 weights because the Fermion Community License 1.1 restricts redistribution. Obtain them outside this repo under that license, stage them on disk, and pass `--model-root`.
+
+**How does this relate to `incoai/splash`?**
+`neutrino-metal` started from `incoai/splash` PR #1489 (`35bb5db3`). We also contribute standalone improvements upstream to `incoai/splash` as focused PRs (adaptive visual token budgeting and flag-free FV51 Metal 4 kernels).
+
+**Should I use `int8` or `q4rot` KV cache?**
+Use `int8` for lower short-context decode latency (`+1.8-2.5 ms` faster `B1` than `q4rot`). Use `q4rot` for long contexts or tighter RAM budgets: it halves KV VRAM (`2.26 GB` vs `4.52 GB` hybrid at 262K) with `100%` short-continuation `B1` token agreement and `4/4` needle passkey recall at 16K/32K.
+
+**Why is CLI DFlash2 (`196.9-221.7 tok/s`) faster than HTTP SSE (`140.5-149.9 tok/s`)?**
+Draft acceptance varies with prompt content. The CLI run tests structured code continuations (`9.0-10.3 tok/cyc` under the 16-row verify ceiling), while the HTTP SSE benchmark measures end-to-end streaming with HTTP framing and chat templating.
+
+**Which Apple Silicon Macs work?**
+Any Apple Silicon Mac running macOS 26.4+ with enough unified memory for the target (~4.9 GB), draft (~0.43 GB), and optional vision weights (~0.64 GB) plus KV cache. We measured every published timing on an M4 Max (32-core GPU, 36 GB).
+
+## License & Attribution
+
+Code in this repository uses the **Apache License 2.0** ([LICENSE](LICENSE)). Portions derive from [`incoai/splash`](https://github.com/incoai/splash) PR #1489 (commit `35bb5db3f2b64168af91e421315cabcb9c434064`). See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for full attribution.

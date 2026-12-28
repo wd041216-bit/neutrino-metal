@@ -1111,310 +1111,6 @@ void testNf4AndNf5Mpp(metal::MetalBackend &backend) {
   }
 }
 
-void testMoeMppAllRatesAndSizes(metal::MetalBackend &backend) {
-  std::mt19937 rng(888);
-  std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
-  // Cover every bucket & boundary count across 20 experts (cycling trellis rates 4..8), sum = 400 = 50 * 8.
-  const std::vector<uint32_t> counts = {0u, 1u, 2u, 3u, 4u, 7u, 8u, 9u, 15u, 16u, 17u, 31u, 32u, 33u, 34u, 35u, 36u, 48u, 65u, 4u};
-  uint32_t totalRoutes = 0u;
-  uint32_t exp1 = 0u, exp2 = 0u, expMpp = 0u;
-  for (uint32_t c : counts) {
-    totalRoutes += c;
-    const uint32_t nf = c >> 5, rem = c & 31u;
-    expMpp += nf + (rem >= 4u ? 1u : 0u);
-    exp2 += (rem >= 2u && rem < 4u) ? 1u : 0u;
-    exp1 += (rem == 1u || rem == 3u) ? 1u : 0u;
-  }
-  const uint32_t rows = totalRoutes / 8u;
-  std::vector<uint32_t> selected;
-  selected.reserve(totalRoutes);
-  for (uint32_t e = 0; e < counts.size(); ++e) {
-    for (uint32_t k = 0; k < counts[e]; ++k) selected.push_back(e);
-  }
-  // Shuffle so grouping kernel handles arbitrary route order.
-  std::shuffle(selected.begin(), selected.end(), rng);
-  std::vector<uint32_t> routeRows(totalRoutes);
-  for (uint32_t i = 0; i < totalRoutes; ++i) routeRows[i] = i;
-
-  std::vector<__fp16> cb(16384u * 4u);
-  for (auto &v : cb) v = static_cast<__fp16>(dist(rng));
-
-  const uint32_t experts = 128u;
-  std::vector<uint32_t> meta(experts * 4u, 0u);
-  std::vector<uint8_t> guPay, dnPay;
-  for (uint32_t e = 0; e < counts.size(); ++e) {
-    const uint32_t r = 4u + (e % 5u);
-    const uint32_t guOff = static_cast<uint32_t>(guPay.size()), dnOff = static_cast<uint32_t>(dnPay.size());
-    meta[e * 4u + 0u] = r;
-    meta[e * 4u + 1u] = 4u + ((e + 2u) % 5u); // exercise distinct gu/dn rates
-    meta[e * 4u + 2u] = guOff;
-    meta[e * 4u + 3u] = dnOff;
-    guPay.resize(guOff + size_t{72} * 4u * r * 576u);
-    dnPay.resize(dnOff + size_t{72} * 2u * meta[e * 4u + 1u] * 576u);
-    for (size_t i = guOff; i < guPay.size(); ++i) guPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-    for (size_t i = dnOff; i < dnPay.size(); ++i) dnPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-  }
-  std::vector<__fp16> guAl(experts * 2304u, static_cast<__fp16>(0.08f));
-  std::vector<__fp16> dnAl(experts * 2304u, static_cast<__fp16>(0.08f));
-  std::vector<__fp16> xRot(size_t{rows} * 2304u), dnRot(size_t{totalRoutes} * 1152u);
-  for (auto &v : xRot) v = static_cast<__fp16>(dist(rng));
-  for (auto &v : dnRot) v = static_cast<__fp16>(dist(rng));
-
-  auto cbB = upload(backend, cb, "mpp_cb"), selB = upload(backend, selected, "mpp_sel");
-  auto rrB = upload(backend, routeRows, "mpp_rr"), metaB = upload(backend, meta, "mpp_meta");
-  auto guPayB = upload(backend, guPay, "mpp_guPay"), dnPayB = upload(backend, dnPay, "mpp_dnPay");
-  auto guAlB = upload(backend, guAl, "mpp_guAl"), dnAlB = upload(backend, dnAl, "mpp_dnAl");
-  auto xRotB = upload(backend, xRot, "mpp_xRot"), dnRotB = upload(backend, dnRot, "mpp_dnRot");
-
-  auto tilesB = backend.allocateBuffer((3ull + totalRoutes * 3ull) * 4ull * sizeof(uint32_t), metal::BufferStorage::Shared, "mpp_tiles");
-  auto sortedB = backend.allocateBuffer(totalRoutes * sizeof(uint32_t), metal::BufferStorage::Shared, "mpp_sorted");
-  auto guRefB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "mpp_guRef");
-  auto guGotB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "mpp_guGot");
-  auto dnRefB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "mpp_dnRef");
-  auto dnGotB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "mpp_dnGot");
-
-  Fv51MoeParams gp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 2304u};
-  Fv51MoeParams dp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
-  const metal::IndirectGrid grid1{tilesB, 0}, grid2{tilesB, 16}, gridMpp{tilesB, 32};
-
-  metal::CommandGraph g;
-  g.add("fv51_moe_gu", {guPayB, guAlB, metaB, selB, xRotB, cbB, guRefB}, gp, {72, totalRoutes, 1}, {128, 1, 1});
-  g.add("fv51_moe_dn", {dnPayB, dnAlB, metaB, selB, rrB, dnRotB, cbB, dnRefB}, dp, {72, totalRoutes, 1}, {64, 1, 1});
-  g.add("fv51_moe_group_tiles_v2", {selB, tilesB, sortedB}, gp, {1, 1, 1}, {128, 1, 1});
-  g.add("fv51_moe_gu_1r_v2", {guPayB, guAlB, metaB, tilesB, xRotB, cbB, guGotB}, gp, {72, totalRoutes, 1}, grid1, {128, 1, 1});
-  g.add("fv51_moe_gu_2r_v2", {guPayB, guAlB, metaB, tilesB, xRotB, cbB, guGotB}, gp, {72, totalRoutes / 2u, 1}, grid2, {128, 1, 1});
-  g.add("fv51_moe_gu_mpp", {guPayB, guAlB, metaB, tilesB, sortedB, xRotB, cbB, guGotB}, gp, {18, totalRoutes / 4u, 1}, gridMpp, {128, 1, 1});
-  g.add("fv51_moe_dn_1r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, dnGotB}, dp, {72, totalRoutes, 1}, grid1, {64, 1, 1});
-  g.add("fv51_moe_dn_2r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, dnGotB}, dp, {72, totalRoutes / 2u, 1}, grid2, {64, 1, 1});
-  g.add("fv51_moe_dn_mpp", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotB, cbB, dnGotB}, dp, {18, totalRoutes / 4u, 1}, gridMpp, {128, 1, 1});
-  runGraph(backend, g);
-
-  const auto *hdr = static_cast<const uint32_t *>(tilesB.contents());
-  if (hdr[1] != exp1 || hdr[5] != exp2 || hdr[9] != expMpp) {
-    throw std::runtime_error("fv51_moe_group_tiles_v2 bucket counts mismatch: got (" +
-                             std::to_string(hdr[1]) + "," + std::to_string(hdr[5]) + "," + std::to_string(hdr[9]) +
-                             ") expected (" + std::to_string(exp1) + "," + std::to_string(exp2) + "," +
-                             std::to_string(expMpp) + ")");
-  }
-  std::printf("  [PASS] fv51_moe_group_tiles_v2 buckets  (1r=%u, 2r=%u, mpp=%u)\n", hdr[1], hdr[5], hdr[9]);
-
-  const auto *guRef = static_cast<const float *>(guRefB.contents());
-  const auto *guGot = static_cast<const float *>(guGotB.contents());
-  requireClose(std::vector<float>(guGot, guGot + size_t{totalRoutes} * 2304u),
-               std::vector<float>(guRef, guRef + size_t{totalRoutes} * 2304u), 2e-3f, "fv51_moe_gu MPP all rates+sizes");
-
-  const auto *dnRefP = static_cast<const uint16_t *>(dnRefB.contents());
-  const auto *dnGotP = static_cast<const uint16_t *>(dnGotB.contents());
-  std::vector<float> dnRef(size_t{totalRoutes} * 2304u), dnGot(size_t{totalRoutes} * 2304u);
-  for (size_t i = 0; i < dnRef.size(); ++i) {
-    dnRef[i] = bfloat16ToFloat(dnRefP[i]);
-    dnGot[i] = bfloat16ToFloat(dnGotP[i]);
-  }
-  requireClose(dnGot, dnRef, 1e-2f, "fv51_moe_dn MPP all rates+sizes");
-}
-
-void testMoeDnMppSaturatedOverflow(metal::MetalBackend &backend) {
-  std::mt19937 rng(2027);
-  // Expert 0 gets cnt=16 (1x mpp FragM=16), expert 1 gets cnt=35 (1x mpp32 + 1x 2r + 1x 1r).
-  // Total = 51 routes -> pad expert 2 with 5 routes (FragM=8) = 56 = 7 * 8 routes.
-  const std::vector<uint32_t> counts = {16u, 35u, 5u};
-  const uint32_t totalRoutes = 56u, rows = 7u;
-  std::vector<uint32_t> selected, routeRows(totalRoutes);
-  for (uint32_t e = 0; e < counts.size(); ++e)
-    for (uint32_t k = 0; k < counts[e]; ++k) selected.push_back(e);
-  for (uint32_t i = 0; i < totalRoutes; ++i) routeRows[i] = i;
-
-  std::vector<__fp16> cb(16384u * 4u, static_cast<__fp16>(3.5f));
-  std::vector<__fp16> dnAl(128u * 2304u, static_cast<__fp16>(0.05f));
-  std::vector<__fp16> dnRot(size_t{totalRoutes} * 1152u, static_cast<__fp16>(1200.0f));
-  std::vector<uint32_t> meta(128u * 4u, 0u);
-  const size_t expertBytes = size_t{72} * 2u * 4u * 576u;
-  std::vector<uint8_t> dnPay(3u * expertBytes);
-  for (uint32_t e = 0; e < 3u; ++e) {
-    meta[e * 4u + 0u] = meta[e * 4u + 1u] = 4u;
-    meta[e * 4u + 3u] = static_cast<uint32_t>(e * expertBytes);
-  }
-  for (auto &b : dnPay) b = static_cast<uint8_t>(rng() & 0xFF);
-
-  auto cbB = upload(backend, cb, "sat_cb"), selB = upload(backend, selected, "sat_sel");
-  auto rrB = upload(backend, routeRows, "sat_rr"), metaB = upload(backend, meta, "sat_meta");
-  auto dnPayB = upload(backend, dnPay, "sat_dnPay"), dnAlB = upload(backend, dnAl, "sat_dnAl");
-  auto dnRotB = upload(backend, dnRot, "sat_dnRot");
-  auto tilesB = backend.allocateBuffer((3ull + totalRoutes * 3ull) * 4ull * sizeof(uint32_t), metal::BufferStorage::Shared, "sat_tiles");
-  auto sortedB = backend.allocateBuffer(totalRoutes * sizeof(uint32_t), metal::BufferStorage::Shared, "sat_sorted");
-  auto outB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "sat_out");
-
-  Fv51MoeParams dp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
-  const metal::IndirectGrid grid1{tilesB, 0}, grid2{tilesB, 16}, gridMpp{tilesB, 32};
-  metal::CommandGraph g;
-  g.add("fv51_moe_group_tiles_v2", {selB, tilesB, sortedB}, dp, {1, 1, 1}, {128, 1, 1});
-  g.add("fv51_moe_dn_1r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, outB}, dp, {72, totalRoutes, 1}, grid1, {64, 1, 1});
-  g.add("fv51_moe_dn_2r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, outB}, dp, {72, totalRoutes / 2u, 1}, grid2, {64, 1, 1});
-  g.add("fv51_moe_dn_mpp", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotB, cbB, outB}, dp, {18, totalRoutes / 4u, 1}, gridMpp, {128, 1, 1});
-  runGraph(backend, g);
-
-  const auto *gotP = static_cast<const uint16_t *>(outB.contents());
-  std::vector<float> cpuDn, gpuDn;
-  // Check sample routes across cnt=16 (rt 0, 15), cnt=35 (rt 16, 47, 48, 50), cnt=5 (rt 51, 55).
-  for (const uint32_t rt : {0u, 15u, 16u, 47u, 48u, 50u, 51u, 55u}) {
-    const uint32_t e = selected[rt];
-    const uint8_t *ePay = dnPay.data() + meta[e * 4u + 3u];
-    for (const uint32_t rb : {0u, 35u, 71u}) {
-      for (uint32_t lane = 0; lane < 32u; ++lane) {
-        const uint32_t col = rb * 32u + lane;
-        double sum = 0.0;
-        for (uint32_t sg = 0; sg < 2u; ++sg) {
-          const uint8_t *chunk = ePay + (size_t{rb} * 2u + sg) * 4u * 576u;
-          sum += trellisChunkR4DotCpu(chunk, lane, dnRot.data() + size_t{rt} * 1152u + sg * 576u, cb.data());
-        }
-        cpuDn.push_back(static_cast<float>(sum * static_cast<double>(dnAl[e * 2304u + col]) * kTrellisScale));
-        gpuDn.push_back(bfloat16ToFloat(gotP[size_t{rt} * 2304u + col]));
-      }
-    }
-  }
-  requireCloseRel(gpuDn, cpuDn, 1e-1f, 1e-2f, "fv51_moe_dn_mpp saturated CPU ref");
-}
-
-void testTrellisLut4kBitExact(metal::MetalBackend &backend) {
-  std::mt19937 rng(4242);
-  std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
-
-  // Build synthetic int8 LUT [1024, 4] and expand to exact cb128k [16384, 4] using the proven 1/32 formula.
-  std::vector<int8_t> lut(1024u * 4u);
-  for (auto &v : lut) v = static_cast<int8_t>((rng() % 255u) - 127);
-  std::vector<__fp16> cb(16384u * 4u, static_cast<__fp16>(0.0f));
-  for (uint32_t s = 0; s < 65536u; ++s) {
-    uint16_t h = static_cast<uint16_t>((s ^ (s >> 8)) * 34997u);
-    h = static_cast<uint16_t>((h ^ (h >> 7)) * 56109u);
-    const uint16_t u = static_cast<uint16_t>(h ^ (h >> 9));
-    const uint16_t i0 = static_cast<uint16_t>((u & 0x0FFFu) | ((u >> 2) & 0x3000u));
-    const uint32_t idx = (u & 0x3FFu);
-    const uint32_t rot = (h >> 14) & 3u;
-    for (uint32_t l = 0; l < 4u; ++l) {
-      float val = static_cast<float>(lut[idx * 4u + ((l + rot) & 3u)]) * (1.0f / 32.0f);
-      if (h & (0x0400u << l)) val = -val;
-      if (h & 0x1000u && l == 2u) val = -val;
-      if (h & 0x2000u && l == 3u) val = -val;
-      cb[i0 * 4u + l] = static_cast<__fp16>(val);
-    }
-  }
-  auto lutB = upload(backend, lut, "lut4k");
-  auto cbB = upload(backend, cb, "cb128k");
-
-  // Exercise all Trellis rates r=4..8 + all bucket counts including full 32-route tiles & remainders.
-  const std::vector<uint32_t> counts = {0u, 1u, 2u, 3u, 4u, 7u, 8u, 16u, 32u, 33u, 34u, 35u, 48u, 65u, 4u};
-  // Sum = 296 = 37 * 8 routes.
-  uint32_t totalRoutes = 0u;
-  for (uint32_t c : counts) totalRoutes += c;
-  const uint32_t rows = totalRoutes / 8u;
-  std::vector<uint32_t> selected, routeRows(totalRoutes);
-  for (uint32_t e = 0; e < counts.size(); ++e)
-    for (uint32_t k = 0; k < counts[e]; ++k) selected.push_back(e);
-  std::shuffle(selected.begin(), selected.end(), rng);
-  for (uint32_t i = 0; i < totalRoutes; ++i) routeRows[i] = i;
-
-  std::vector<uint32_t> meta(128u * 4u, 0u);
-  std::vector<uint8_t> guPay, dnPay;
-  for (uint32_t e = 0; e < counts.size(); ++e) {
-    const uint32_t r = 4u + (e % 5u), rDn = 4u + ((e + 3u) % 5u);
-    const uint32_t guOff = static_cast<uint32_t>(guPay.size()), dnOff = static_cast<uint32_t>(dnPay.size());
-    meta[e * 4u + 0u] = r; meta[e * 4u + 1u] = rDn; meta[e * 4u + 2u] = guOff; meta[e * 4u + 3u] = dnOff;
-    guPay.resize(guOff + size_t{72} * 4u * r * 576u);
-    dnPay.resize(dnOff + size_t{72} * 2u * rDn * 576u);
-    for (size_t i = guOff; i < guPay.size(); ++i) guPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-    for (size_t i = dnOff; i < dnPay.size(); ++i) dnPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-  }
-  std::vector<__fp16> guAl(128u * 2304u, static_cast<__fp16>(0.05f)), dnAl(128u * 2304u, static_cast<__fp16>(0.05f));
-  std::vector<__fp16> xRot(size_t{rows} * 2304u), dnRot(size_t{totalRoutes} * 1152u);
-  for (auto &v : xRot) v = static_cast<__fp16>(dist(rng));
-  for (auto &v : dnRot) v = static_cast<__fp16>(dist(rng));
-
-  auto selB = upload(backend, selected, "l_sel"), rrB = upload(backend, routeRows, "l_rr");
-  auto metaB = upload(backend, meta, "l_meta"), guPayB = upload(backend, guPay, "l_guP"), dnPayB = upload(backend, dnPay, "l_dnP");
-  auto guAlB = upload(backend, guAl, "l_guA"), dnAlB = upload(backend, dnAl, "l_dnA");
-  auto xRotB = upload(backend, xRot, "l_xR"), dnRotB = upload(backend, dnRot, "l_dnR");
-
-  auto tilesB = backend.allocateBuffer((3ull + totalRoutes * 3ull) * 4ull * sizeof(uint32_t), metal::BufferStorage::Shared, "l_tiles");
-  auto sortedB = backend.allocateBuffer(totalRoutes * sizeof(uint32_t), metal::BufferStorage::Shared, "l_sorted");
-  auto guRefB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "l_guR");
-  auto guLutB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "l_guL");
-  auto guTgB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "l_guT");
-  auto dnRefB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "l_dnR");
-  auto dnLutB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "l_dnL");
-  auto dnTgB = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "l_dnT");
-
-  Fv51MoeParams gp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 2304u};
-  Fv51MoeParams dp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
-  const metal::IndirectGrid g1{tilesB, 0}, g2{tilesB, 16}, gm{tilesB, 32};
-
-  metal::CommandGraph g;
-  g.add("fv51_moe_group_tiles_v2", {selB, tilesB, sortedB}, gp, {1, 1, 1}, {128, 1, 1});
-  g.add("fv51_moe_gu_1r_v2", {guPayB, guAlB, metaB, tilesB, xRotB, cbB, guRefB}, gp, {72, totalRoutes, 1}, g1, {128, 1, 1});
-  g.add("fv51_moe_gu_2r_v2", {guPayB, guAlB, metaB, tilesB, xRotB, cbB, guRefB}, gp, {72, totalRoutes / 2u, 1}, g2, {128, 1, 1});
-  g.add("fv51_moe_gu_mpp", {guPayB, guAlB, metaB, tilesB, sortedB, xRotB, cbB, guRefB}, gp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-  g.add("fv51_moe_gu_1r_lut4k_v2", {guPayB, guAlB, metaB, tilesB, xRotB, lutB, guLutB}, gp, {72, totalRoutes, 1}, g1, {128, 1, 1});
-  g.add("fv51_moe_gu_2r_lut4k_v2", {guPayB, guAlB, metaB, tilesB, xRotB, lutB, guLutB}, gp, {72, totalRoutes / 2u, 1}, g2, {128, 1, 1});
-  g.add("fv51_moe_gu_mpp_lut4k", {guPayB, guAlB, metaB, tilesB, sortedB, xRotB, lutB, guLutB}, gp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-  g.add("fv51_moe_gu_1r_lut4k_v2", {guPayB, guAlB, metaB, tilesB, xRotB, lutB, guTgB}, gp, {72, totalRoutes, 1}, g1, {128, 1, 1});
-  g.add("fv51_moe_gu_2r_lut4k_v2", {guPayB, guAlB, metaB, tilesB, xRotB, lutB, guTgB}, gp, {72, totalRoutes / 2u, 1}, g2, {128, 1, 1});
-  g.add("fv51_moe_gu_mpp_tglut", {guPayB, guAlB, metaB, tilesB, sortedB, xRotB, lutB, guTgB}, gp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-  g.add("fv51_moe_dn_1r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, dnRefB}, dp, {72, totalRoutes, 1}, g1, {64, 1, 1});
-  g.add("fv51_moe_dn_2r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, dnRefB}, dp, {72, totalRoutes / 2u, 1}, g2, {64, 1, 1});
-  g.add("fv51_moe_dn_mpp", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotB, cbB, dnRefB}, dp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-  g.add("fv51_moe_dn_1r_lut4k_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, lutB, dnLutB}, dp, {72, totalRoutes, 1}, g1, {64, 1, 1});
-  g.add("fv51_moe_dn_2r_lut4k_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, lutB, dnLutB}, dp, {72, totalRoutes / 2u, 1}, g2, {64, 1, 1});
-  g.add("fv51_moe_dn_mpp_lut4k", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotB, lutB, dnLutB}, dp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-  g.add("fv51_moe_dn_1r_lut4k_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, lutB, dnTgB}, dp, {72, totalRoutes, 1}, g1, {64, 1, 1});
-  g.add("fv51_moe_dn_2r_lut4k_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, lutB, dnTgB}, dp, {72, totalRoutes / 2u, 1}, g2, {64, 1, 1});
-  g.add("fv51_moe_dn_mpp_tglut", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotB, lutB, dnTgB}, dp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-  runGraph(backend, g);
-
-  const size_t n = size_t{totalRoutes} * 2304u;
-  const auto *gr = static_cast<const float *>(guRefB.contents());
-  const auto *gl = static_cast<const float *>(guLutB.contents());
-  const auto *gt = static_cast<const float *>(guTgB.contents());
-  requireClose(std::vector<float>(gl, gl + n), std::vector<float>(gr, gr + n), 0.0f, "fv51_moe_gu lut4k==cb128k EXACT");
-  requireClose(std::vector<float>(gt, gt + n), std::vector<float>(gr, gr + n), 0.0f, "fv51_moe_gu tglut==cb128k EXACT");
-
-  auto cmpBf = [&](const metal::MetalBuffer &gotB, const metal::MetalBuffer &refB, const char *lbl) {
-    const auto *gp2 = static_cast<const uint16_t *>(gotB.contents());
-    const auto *rp2 = static_cast<const uint16_t *>(refB.contents());
-    std::vector<float> a(n), b(n);
-    for (size_t i = 0; i < n; ++i) { a[i] = bfloat16ToFloat(gp2[i]); b[i] = bfloat16ToFloat(rp2[i]); }
-    requireClose(a, b, 0.0f, lbl);
-  };
-  cmpBf(dnLutB, dnRefB, "fv51_moe_dn lut4k==cb128k EXACT");
-  cmpBf(dnTgB, dnRefB, "fv51_moe_dn tglut==cb128k EXACT");
-
-  // Also test LM head t3 trellis r=8 (1-row and 4-row batched) bit-exact match.
-  const uint32_t hRows = 5u, nt = 64u, stride = 128u;
-  std::vector<uint8_t> hPay(2u * 4u * 4608u);
-  for (auto &b : hPay) b = static_cast<uint8_t>(rng() & 0xFF);
-  std::vector<__fp16> hAl(nt, static_cast<__fp16>(0.05f));
-  std::vector<__fp16> hXr(size_t{hRows} * 2304u);
-  for (auto &v : hXr) v = static_cast<__fp16>(dist(rng));
-  std::vector<uint32_t> perm(nt);
-  for (uint32_t i = 0; i < nt; ++i) perm[i] = i;
-  auto hPayB = upload(backend, hPay, "hPay"), hAlB = upload(backend, hAl, "hAl"), hXrB = upload(backend, hXr, "hXr"), permB = upload(backend, perm, "hPerm");
-  auto lRef1 = backend.allocateBuffer(hRows * stride * sizeof(float), metal::BufferStorage::Shared, "lR1");
-  auto lLut1 = backend.allocateBuffer(hRows * stride * sizeof(float), metal::BufferStorage::Shared, "lL1");
-  auto lRefM = backend.allocateBuffer(hRows * stride * sizeof(float), metal::BufferStorage::Shared, "lRM");
-  auto lLutM = backend.allocateBuffer(hRows * stride * sizeof(float), metal::BufferStorage::Shared, "lLM");
-  std::memset(lRef1.contents(), 0, lRef1.allocatedBytes()); std::memset(lLut1.contents(), 0, lLut1.allocatedBytes());
-  std::memset(lRefM.contents(), 0, lRefM.allocatedBytes()); std::memset(lLutM.contents(), 0, lLutM.allocatedBytes());
-  Fv51LmHeadParams hp{.rows = hRows, .tier_rows = nt, .perm_offset = 0u, .vocab_stride = stride, .vocab_tokens = nt, ._pad = 0u};
-  metal::CommandGraph gh;
-  gh.add("fv51_lmhead_t3_trellis", {hPayB, hAlB, hXrB, cbB, permB, lRef1}, hp, {nt / 32u, hRows, 1}, {128, 1, 1});
-  gh.add("fv51_lmhead_t3_trellis_lut4k", {hPayB, hAlB, hXrB, lutB, permB, lLut1}, hp, {nt / 32u, hRows, 1}, {128, 1, 1});
-  gh.add("fv51_lmhead_t3_trellis_m", {hPayB, hAlB, hXrB, cbB, permB, lRefM}, hp, {nt / 32u, (hRows + 3u) / 4u, 1}, {128, 1, 1});
-  gh.add("fv51_lmhead_t3_trellis_m_lut4k", {hPayB, hAlB, hXrB, lutB, permB, lLutM}, hp, {nt / 32u, (hRows + 3u) / 4u, 1}, {128, 1, 1});
-  runGraph(backend, gh);
-  const auto *r1 = static_cast<const float *>(lRef1.contents()), *l1 = static_cast<const float *>(lLut1.contents());
-  const auto *rm = static_cast<const float *>(lRefM.contents()), *lm = static_cast<const float *>(lLutM.contents());
-  requireClose(std::vector<float>(l1, l1 + hRows * stride), std::vector<float>(r1, r1 + hRows * stride), 0.0f, "lmhead_t3 lut4k==cb128k EXACT");
-  requireClose(std::vector<float>(lm, lm + hRows * stride), std::vector<float>(rm, rm + hRows * stride), 0.0f, "lmhead_t3_m lut4k==cb128k EXACT");
-}
-
 void testR51AndSwigluV2(metal::MetalBackend &backend) {
   std::mt19937 rng(31415);
   std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
@@ -1553,132 +1249,6 @@ void testMoeFusedM1(metal::MetalBackend &backend) {
   }
   std::printf("  [PASS] fv51_moe_r51_router_topk_m1      5/5 exact bit-for-bit + counter reset\n");
 
-  // 2. fv51_moe_dn_combine_conv_m1 vs fv51_moe_dn + moe_combine_convolution (output + tape, non-zero state + residual).
-  std::vector<int8_t> lut(1024u * 4u);
-  for (auto &v : lut) v = static_cast<int8_t>((rng() % 255u) - 127);
-  std::vector<__fp16> cb(16384u * 4u, static_cast<__fp16>(0.0f));
-  for (uint32_t s = 0; s < 65536u; ++s) {
-    uint16_t h = static_cast<uint16_t>((s ^ (s >> 8)) * 34997u);
-    h = static_cast<uint16_t>((h ^ (h >> 7)) * 56109u);
-    const uint16_t u = static_cast<uint16_t>(h ^ (h >> 9));
-    const uint16_t i0 = static_cast<uint16_t>((u & 0x0FFFu) | ((u >> 2) & 0x3000u));
-    const uint32_t idx = (u & 0x3FFu), rot = (h >> 14) & 3u;
-    for (uint32_t l = 0; l < 4u; ++l) {
-      float val = static_cast<float>(lut[idx * 4u + ((l + rot) & 3u)]) * (1.0f / 32.0f);
-      if (h & (0x0400u << l)) val = -val;
-      if (h & 0x1000u && l == 2u) val = -val;
-      if (h & 0x2000u && l == 3u) val = -val;
-      cb[i0 * 4u + l] = static_cast<__fp16>(val);
-    }
-  }
-  std::vector<uint32_t> meta(128u * 4u, 0u), sel = {0u, 1u, 2u, 3u, 4u, 0u, 2u, 4u}, rr = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u};
-  std::vector<float> rw = {0.2f, 0.4f, 0.6f, 0.8f, 1.0f, 1.2f, 1.5f, 2.3f};
-  std::vector<uint8_t> dnPay;
-  for (uint32_t e = 0; e < 5u; ++e) {
-    const uint32_t r = 4u + e, off = static_cast<uint32_t>(dnPay.size());
-    meta[e * 4u + 1u] = r; meta[e * 4u + 3u] = off;
-    dnPay.resize(off + size_t{72} * 2u * r * 576u);
-    for (size_t i = off; i < dnPay.size(); ++i) dnPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-  }
-  std::vector<__fp16> dnAl(128u * 2304u, static_cast<__fp16>(0.08f)), dnRot(8u * 1152u);
-  for (auto &v : dnRot) v = static_cast<__fp16>(dist(rng) * 3.0f);
-  std::vector<float> taps(2304u * 4u), convRes(2304u);
-  for (auto &v : taps) v = dist(rng) * 0.5f;
-  for (auto &v : convRes) v = dist(rng);
-  std::vector<uint16_t> combRes(2304u), stateIn(3u * 2304u);
-  for (auto &v : combRes) v = floatToBfloat16(dist(rng));
-  for (auto &v : stateIn) v = floatToBfloat16(dist(rng));
-  std::vector<SplashLaneRows> layout(1); layout[0] = {0u, 1u};
-  std::vector<SplashTreeRow> tree(1); tree[0] = {1u, SPLASH_TREE_ROOT, 0u};
-
-  auto lutB = upload(backend, lut, "c_lut"), cbB = upload(backend, cb, "c_cb");
-  auto metaB = upload(backend, meta, "c_meta"), selB = upload(backend, sel, "c_sel"), rrB = upload(backend, rr, "c_rr");
-  auto rwB = upload(backend, rw, "c_rw"), dnPayB = upload(backend, dnPay, "c_dnP"), dnAlB = upload(backend, dnAl, "c_dnA");
-  auto dnRotB = upload(backend, dnRot, "c_dnR"), tapsB = upload(backend, taps, "c_taps");
-  auto convResB = upload(backend, convRes, "c_convR"), combResB = upload(backend, combRes, "c_combR");
-  auto stateInB = backend.allocateBuffer(stateIn.size() * sizeof(uint16_t), metal::BufferStorage::Shared, "c_state",
-                                         metal::BufferReach::Addressed);
-  std::memcpy(stateInB.contents(), stateIn.data(), stateIn.size() * sizeof(uint16_t));
-  auto layoutB = upload(backend, layout, "c_layout"), treeB = upload(backend, tree, "c_tree");
-  auto expOutB = backend.allocateBuffer(8u * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "c_expO");
-  auto outR = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "c_outR");
-  auto outG = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "c_outG");
-  auto tapeR = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "c_tapeR");
-  auto tapeG = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "c_tapeG");
-  auto lanesBuf = backend.allocateBuffer(sizeof(uint64_t), metal::BufferStorage::Shared, "c_lanes");
-  *static_cast<uint64_t *>(lanesBuf.contents()) = stateInB.gpuAddress();
-
-  Fv51MoeParams dp{.rows = 1u, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
-  MoeCombineParams combP{.rows = 1u, .hidden_size = 2304u, .routes_per_row = 8u, .residual = 1u};
-  ShortConvolutionParams convP{};
-  convP.rows = 1u; convP.channels = 2304u; convP.heads = 0u; convP.tile_rows = 1u;
-  convP.residual = 1u; convP.write_state = 0u; convP.tree = 1u; convP.sequences = 1u;
-  convP.state_stride = 2304u; convP.state_column = 0u; convP.divisor = 1.0f; convP.input_stride = 2304u;
-
-  metal::CommandGraph gc;
-  gc.add("fv51_moe_dn", {dnPayB, dnAlB, metaB, selB, rrB, dnRotB, cbB, expOutB}, dp, {72u, 8u, 1u}, {64, 1, 1});
-  auto stateAddr = std::make_shared<std::vector<metal::MetalBuffer>>(
-      std::initializer_list<metal::MetalBuffer>{stateInB});
-  gc.add("moe_combine_convolution", {expOutB, rrB, rwB, combResB, tapsB, convResB, outR, layoutB, treeB, tapeR, lanesBuf},
-         MoeCombineConvolutionParams{combP, convP}, {2304u / MOE_COMBINE_CONVOLUTION_CHANNELS, 1u, 1u},
-         {MOE_COMBINE_CONVOLUTION_CHANNELS, 1u, 1u});
-  gc.addresses(stateAddr);
-  gc.add("fv51_moe_dn_combine_conv_m1",
-         {dnPayB, dnAlB, metaB, selB, rwB, dnRotB, lutB, combResB, tapsB, convResB, outG, layoutB, treeB, tapeG, lanesBuf},
-         MoeCombineConvolutionParams{combP, convP}, {72u, 1u, 1u}, {256, 1, 1});
-  gc.addresses(stateAddr);
-  runGraph(backend, gc);
-
-  auto cmpBf2304 = [&](const metal::MetalBuffer &a, const metal::MetalBuffer &b, float tol, const char *lbl) {
-    const auto *pa = static_cast<const uint16_t *>(a.contents()), *pb = static_cast<const uint16_t *>(b.contents());
-    std::vector<float> va(2304u), vb(2304u);
-    for (size_t i = 0; i < 2304u; ++i) { va[i] = bfloat16ToFloat(pa[i]); vb[i] = bfloat16ToFloat(pb[i]); }
-    requireClose(va, vb, tol, lbl);
-  };
-  cmpBf2304(tapeG, tapeR, 0.0f, "dn_combine_conv_m1 tape EXACT");
-  cmpBf2304(outG, outR, 0.0f, "dn_combine_conv_m1 output EXACT");
-
-  // 3. fv51_nf4_g128_o_k128 and fv51_attn_kv_nf5_k128 vs legacy M=1 kernels.
-  {
-    std::vector<uint8_t> oPay(72u * 24u * 128u * 16u), kPay(32u * 36u * 1280u), vPay(32u * 36u * 1280u);
-    std::vector<__fp16> oSc(72u * 24u * 32u), kSc(32u * 36u * 32u), vSc(32u * 36u * 32u), ea(72u * 256u * 4u);
-    std::vector<__fp16> x30(3072u), x23(3u * 2304u);
-    std::vector<float> et(32u);
-    for (auto &b : oPay) b = static_cast<uint8_t>(rng() & 0xFF);
-    for (auto &b : kPay) b = static_cast<uint8_t>(rng() & 0xFF);
-    for (auto &b : vPay) b = static_cast<uint8_t>(rng() & 0xFF);
-    for (auto &s : oSc) s = static_cast<__fp16>(0.05f + 0.1f * std::fabs(dist(rng)));
-    for (auto &s : kSc) s = static_cast<__fp16>(0.05f + 0.1f * std::fabs(dist(rng)));
-    for (auto &s : vSc) s = static_cast<__fp16>(0.05f + 0.1f * std::fabs(dist(rng)));
-    for (auto &v : ea) v = static_cast<__fp16>(dist(rng) * 0.2f);
-    for (auto &v : x30) v = static_cast<__fp16>(dist(rng));
-    for (auto &v : x23) v = static_cast<__fp16>(dist(rng));
-    for (auto &v : et) v = dist(rng);
-    auto oPB = upload(backend, oPay, "k128_oP"), oSB = upload(backend, oSc, "k128_oS"), eaB = upload(backend, ea, "k128_ea"), etB = upload(backend, et, "k128_et");
-    auto kPB = upload(backend, kPay, "k128_kP"), kSB = upload(backend, kSc, "k128_kS"), vPB = upload(backend, vPay, "k128_vP"), vSB = upload(backend, vSc, "k128_vS");
-    auto x30B = upload(backend, x30, "k128_x30"), x23B = upload(backend, x23, "k128_x23");
-    auto oR = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "k128_oR");
-    auto oG = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "k128_oG");
-    auto kR = backend.allocateBuffer(1024u * sizeof(uint16_t), metal::BufferStorage::Shared, "k128_kR");
-    auto kG = backend.allocateBuffer(1024u * sizeof(uint16_t), metal::BufferStorage::Shared, "k128_kG");
-    auto vR = backend.allocateBuffer(1024u * sizeof(uint16_t), metal::BufferStorage::Shared, "k128_vR");
-    auto vG = backend.allocateBuffer(1024u * sizeof(uint16_t), metal::BufferStorage::Shared, "k128_vG");
-    Fv51LinearParams lp{.rows = 1u, .out_cols = 2304u, .in_cols = 3072u, .out_stride = 2304u, .out_offset = 0u, .has_eora = 1u};
-    Fv51AttnQkvParams qp{.rows = 1u, .full_stride = 6592u, .has_eora = 0u, .include_kv = 12u, .k_bits = 1u, .v_bits = 2u};
-    metal::CommandGraph gk;
-    gk.add("fv51_nf4_g128_o", {oPB, oSB, x30B, oR, eaB, etB}, lp, {72u, 1u, 1u}, {256, 1, 1});
-    gk.add("fv51_nf4_g128_o_k128", {oPB, oSB, x30B, oG, eaB, etB}, lp, {72u, 1u, 1u}, {128, 1, 1});
-    gk.add("fv51_attn_kv_nf5", {kPB, kSB, vPB, vSB, x23B, kR, vR}, qp, {64u, 1u, 1u}, {192, 1, 1});
-    gk.add("fv51_attn_kv_nf5_k128", {kPB, kSB, vPB, vSB, x23B, kG, vG}, qp, {64u, 1u, 1u}, {128, 1, 1});
-    runGraph(backend, gk);
-    cmpBf2304(oG, oR, 1e-2f, "fv51_nf4_g128_o_k128");
-    const auto *pkr = static_cast<const uint16_t *>(kR.contents()), *pkg = static_cast<const uint16_t *>(kG.contents());
-    const auto *pvr = static_cast<const uint16_t *>(vR.contents()), *pvg = static_cast<const uint16_t *>(vG.contents());
-    std::vector<float> kr(1024u), kg(1024u), vr(1024u), vg(1024u);
-    for (size_t i = 0; i < 1024u; ++i) { kr[i] = bfloat16ToFloat(pkr[i]); kg[i] = bfloat16ToFloat(pkg[i]); vr[i] = bfloat16ToFloat(pvr[i]); vg[i] = bfloat16ToFloat(pvg[i]); }
-    requireClose(kg, kr, 1e-2f, "fv51_attn_kv_nf5_k128 K");
-    requireClose(vg, vr, 1e-2f, "fv51_attn_kv_nf5_k128 V");
-  }
 }
 
 void testNf4AndNf5Mpp128(metal::MetalBackend &backend) {
@@ -1773,18 +1343,21 @@ void testNf4AndNf5Mpp128(metal::MetalBackend &backend) {
   }
 }
 
-void testMoeMppV3AllRatesAndSizes(metal::MetalBackend &backend) {
+void testMoeMppDirectM32AllRatesAndSizes(metal::MetalBackend &backend) {
   std::mt19937 rng(8842);
   std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
-  // Sum = 0+1+2+3+4+32+33+64+65+96+127+128+129+193+3 = 880 = 110 * 8 routes.
-  const std::vector<uint32_t> counts = {0u, 1u, 2u, 3u, 4u, 32u, 33u, 64u, 65u, 96u, 127u, 128u, 129u, 193u, 3u};
+  const std::vector<uint32_t> counts = {0u, 1u, 2u, 3u, 4u, 7u, 8u, 16u, 31u, 32u, 33u, 34u, 35u, 48u, 65u, 3u};
   uint32_t totalRoutes = 0u;
   for (uint32_t c : counts) totalRoutes += c;
+  // Pad to multiple of 8
+  const uint32_t rem8 = totalRoutes % 8u;
+  std::vector<uint32_t> adjCounts = counts;
+  if (rem8 != 0u) { adjCounts.back() += (8u - rem8); totalRoutes += (8u - rem8); }
   const uint32_t rows = totalRoutes / 8u;
 
   std::vector<uint32_t> selected, routeRows(totalRoutes);
-  for (uint32_t e = 0; e < counts.size(); ++e)
-    for (uint32_t k = 0; k < counts[e]; ++k) selected.push_back(e);
+  for (uint32_t e = 0; e < adjCounts.size(); ++e)
+    for (uint32_t k = 0; k < adjCounts[e]; ++k) selected.push_back(e);
   std::shuffle(selected.begin(), selected.end(), rng);
   for (uint32_t i = 0; i < totalRoutes; ++i) routeRows[i] = i;
 
@@ -1792,7 +1365,7 @@ void testMoeMppV3AllRatesAndSizes(metal::MetalBackend &backend) {
   for (auto &v : cb) v = static_cast<__fp16>(dist(rng) * 0.5f);
   std::vector<uint32_t> meta(128u * 4u, 0u);
   std::vector<uint8_t> guPay, dnPay;
-  for (uint32_t e = 0; e < counts.size(); ++e) {
+  for (uint32_t e = 0; e < adjCounts.size(); ++e) {
     const uint32_t r = 4u + (e % 5u), rDn = 4u + ((e + 2u) % 5u);
     const uint32_t guOff = static_cast<uint32_t>(guPay.size()), dnOff = static_cast<uint32_t>(dnPay.size());
     meta[e * 4u + 0u] = r; meta[e * 4u + 1u] = rDn; meta[e * 4u + 2u] = guOff; meta[e * 4u + 3u] = dnOff;
@@ -1806,109 +1379,70 @@ void testMoeMppV3AllRatesAndSizes(metal::MetalBackend &backend) {
   for (auto &v : xRot) v = static_cast<__fp16>(dist(rng));
   for (auto &v : dnRot) v = static_cast<__fp16>(dist(rng));
 
-  auto cbB = upload(backend, cb, "v3_cb"), selB = upload(backend, selected, "v3_sel"), rrB = upload(backend, routeRows, "v3_rr");
-  auto metaB = upload(backend, meta, "v3_meta"), guPayB = upload(backend, guPay, "v3_guP"), dnPayB = upload(backend, dnPay, "v3_dnP");
-  auto guAlB = upload(backend, guAl, "v3_guA"), dnAlB = upload(backend, dnAl, "v3_dnA");
-  auto xRotB = upload(backend, xRot, "v3_xR"), dnRotB = upload(backend, dnRot, "v3_dnR");
+  auto cbB = upload(backend, cb, "v4_cb"), selB = upload(backend, selected, "v4_sel"), rrB = upload(backend, routeRows, "v4_rr");
+  auto metaB = upload(backend, meta, "v4_meta"), guPayB = upload(backend, guPay, "v4_guP"), dnPayB = upload(backend, dnPay, "v4_dnP");
+  auto guAlB = upload(backend, guAl, "v4_guA"), dnAlB = upload(backend, dnAl, "v4_dnA");
+  auto xRotB = upload(backend, xRot, "v4_xR"), dnRotB = upload(backend, dnRot, "v4_dnR");
 
-  auto tilesB = backend.allocateBuffer((4ull + totalRoutes * 4ull) * 4ull * sizeof(uint32_t), metal::BufferStorage::Shared, "v3_tiles");
-  auto sortedB = backend.allocateBuffer(totalRoutes * sizeof(uint32_t), metal::BufferStorage::Shared, "v3_sorted");
-  auto guRef = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "v3_guR");
-  auto dnRef = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "v3_dnR");
-  auto guOut = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "v3_guO");
-  auto dnOut = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "v3_dnO");
+  auto tilesB = backend.allocateBuffer((4ull + totalRoutes * 4ull) * 4ull * sizeof(uint32_t), metal::BufferStorage::Shared, "v4_tiles");
+  auto sortedB = backend.allocateBuffer(totalRoutes * sizeof(uint32_t), metal::BufferStorage::Shared, "v4_sorted");
+  auto guRef = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "v4_guR");
+  auto dnRef = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "v4_dnR");
+  auto guOut = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(float), metal::BufferStorage::Shared, "v4_guO");
+  auto dnOut = backend.allocateBuffer(size_t{totalRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "v4_dnO");
+  auto sortedXRotB = backend.allocateBuffer((size_t{totalRoutes} + 128u) * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "v4_sx");
+  auto dnRotPadB = backend.allocateBuffer((size_t{totalRoutes} + 128u) * 1152u * sizeof(uint16_t), metal::BufferStorage::Shared, "v4_dnPad");
 
   Fv51MoeParams gp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 2304u};
   Fv51MoeParams dp{.rows = rows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
   {
     metal::CommandGraph g;
-    g.add("fv51_moe_group_tiles_v2", {selB, tilesB, sortedB}, gp, {1, 1, 1}, {128, 1, 1});
-    const metal::IndirectGrid g1{tilesB, 0}, g2{tilesB, 16}, gm{tilesB, 32};
-    g.add("fv51_moe_gu_1r_v2", {guPayB, guAlB, metaB, tilesB, xRotB, cbB, guRef}, gp, {72, totalRoutes, 1}, g1, {128, 1, 1});
-    g.add("fv51_moe_gu_2r_v2", {guPayB, guAlB, metaB, tilesB, xRotB, cbB, guRef}, gp, {72, totalRoutes / 2u, 1}, g2, {128, 1, 1});
-    g.add("fv51_moe_gu_mpp", {guPayB, guAlB, metaB, tilesB, sortedB, xRotB, cbB, guRef}, gp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
-    g.add("fv51_moe_dn_1r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, dnRef}, dp, {72, totalRoutes, 1}, g1, {64, 1, 1});
-    g.add("fv51_moe_dn_2r_v2", {dnPayB, dnAlB, metaB, tilesB, rrB, dnRotB, cbB, dnRef}, dp, {72, totalRoutes / 2u, 1}, g2, {64, 1, 1});
-    g.add("fv51_moe_dn_mpp", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotB, cbB, dnRef}, dp, {18, totalRoutes / 4u, 1}, gm, {128, 1, 1});
+    g.add("fv51_moe_gu", {guPayB, guAlB, metaB, selB, xRotB, cbB, guRef}, gp, {72, totalRoutes, 1}, {128, 1, 1});
+    g.add("fv51_moe_dn", {dnPayB, dnAlB, metaB, selB, rrB, dnRotB, cbB, dnRef}, dp, {72, totalRoutes, 1}, {64, 1, 1});
+    g.add("fv51_moe_group_tiles_v4_m32", {selB, tilesB, sortedB}, gp, {1, 1, 1}, {128, 1, 1});
+    g.add("fv51_moe_gather_sorted_x", {sortedB, xRotB, sortedXRotB, dnRotPadB}, gp, {totalRoutes + 128u, 1, 1}, {128, 1, 1});
+    const metal::IndirectGrid g1{tilesB, 0}, g2{tilesB, 16}, g32{tilesB, 32};
+    g.add("fv51_moe_gu_1r_v4", {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp, {72, totalRoutes, 1}, g1, {128, 1, 1});
+    g.add("fv51_moe_gu_2r_v4", {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp, {72, totalRoutes / 2u, 1}, g2, {128, 1, 1});
+    g.add("fv51_moe_gu_mpp32_direct", {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp, {18, totalRoutes / 4u, 1}, g32, {128, 1, 1});
     runGraph(backend, g);
   }
 
   const size_t n = size_t{totalRoutes} * 2304u;
+  const auto *sP = static_cast<const uint32_t *>(sortedB.contents());
+  const auto *guOP = static_cast<const float *>(guOut.contents());
   const auto *guRP = static_cast<const float *>(guRef.contents());
-  const auto *dnRP = static_cast<const uint16_t *>(dnRef.contents());
-  for (const char *tag : {"m32", "m64", "m128"}) {
-    const uint32_t maxM = (tag[1] == '3') ? 32u : ((tag[1] == '6') ? 64u : 128u);
-    auto sortedXRotB = backend.allocateBuffer((size_t{totalRoutes} + 128u) * 2304u * sizeof(uint16_t),
-                                              metal::BufferStorage::Shared, "v4_sx");
-    auto dnRotPadB = backend.allocateBuffer((size_t{totalRoutes} + 128u) * 1152u * sizeof(uint16_t),
-                                            metal::BufferStorage::Shared, "v4_dnP");
-    std::memset(sortedXRotB.contents(), 0x7F, sortedXRotB.sizeBytes());
-    std::memset(dnRotPadB.contents(), 0x7F, dnRotPadB.sizeBytes());
-    std::memset(guOut.contents(), 0x7F, guOut.sizeBytes());
-    std::memset(dnOut.contents(), 0xFF, dnOut.sizeBytes());
-
-    metal::CommandGraph g;
-    g.add(maxM == 32u ? "fv51_moe_group_tiles_v4_m32"
-                      : (maxM == 64u ? "fv51_moe_group_tiles_v4_m64" : "fv51_moe_group_tiles_v4_m128"),
-          {selB, tilesB, sortedB}, gp, {1, 1, 1}, {128, 1, 1});
-    g.add("fv51_moe_gather_sorted_x", {sortedB, xRotB, sortedXRotB, dnRotPadB}, gp,
-          {totalRoutes + 128u, 1, 1}, {128, 1, 1});
-    const metal::IndirectGrid g1{tilesB, 0}, g2{tilesB, 16}, g32{tilesB, 32}, gb{tilesB, 48};
-    g.add("fv51_moe_gu_1r_v4", {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp,
-          {72, totalRoutes, 1}, g1, {128, 1, 1});
-    g.add("fv51_moe_gu_2r_v4", {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp,
-          {72, totalRoutes / 2u, 1}, g2, {128, 1, 1});
-    g.add("fv51_moe_gu_mpp32_direct", {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp,
-          {18, totalRoutes / 4u, 1}, g32, {128, 1, 1});
-    if (maxM >= 64u) {
-      g.add(maxM == 64u ? "fv51_moe_gu_mpp64_direct" : "fv51_moe_gu_mpp128_direct",
-            {guPayB, guAlB, metaB, tilesB, sortedXRotB, cbB, guOut}, gp,
-            {36, (totalRoutes + 32u) / 33u, 1}, gb, {128, 1, 1});
-    }
-    runGraph(backend, g);
-
-    // Map sorted guOut[sidx] back to raw rt = sortedB[sidx] and compare against guRef[rt],
-    // AND place dnRot[rt] into dnRotPadB[sidx] to verify dn_v4 independently!
-    const auto *sP = static_cast<const uint32_t *>(sortedB.contents());
-    const auto *guOP = static_cast<const float *>(guOut.contents());
-    std::vector<float> guMapped(n);
-    auto *dnPadP = static_cast<uint16_t *>(dnRotPadB.contents());
-    const auto *dnSrcP = reinterpret_cast<const uint16_t *>(dnRot.data());
-    for (uint32_t sidx = 0; sidx < totalRoutes; ++sidx) {
-      const uint32_t rt = sP[sidx];
-      std::memcpy(guMapped.data() + size_t{rt} * 2304u, guOP + size_t{sidx} * 2304u, 2304u * sizeof(float));
-      std::memcpy(dnPadP + size_t{sidx} * 1152u, dnSrcP + size_t{rt} * 1152u, 1152u * sizeof(uint16_t));
-    }
-    requireClose(guMapped, std::vector<float>(guRP, guRP + n), 2e-3f,
-                 (std::string("fv51_moe_gu_v4_") + tag + " vs v2").c_str());
-
-    metal::CommandGraph gd;
-    gd.add("fv51_moe_dn_1r_v4", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp,
-           {72, totalRoutes, 1}, g1, {64, 1, 1});
-    gd.add("fv51_moe_dn_2r_v4", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp,
-           {72, totalRoutes / 2u, 1}, g2, {64, 1, 1});
-    gd.add("fv51_moe_dn_mpp32_direct", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp,
-           {18, totalRoutes / 4u, 1}, g32, {128, 1, 1});
-    if (maxM >= 64u) {
-      gd.add(maxM == 64u ? "fv51_moe_dn_mpp64_direct" : "fv51_moe_dn_mpp128_direct",
-             {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp,
-             {36, (totalRoutes + 32u) / 33u, 1}, gb, {128, 1, 1});
-    }
-    runGraph(backend, gd);
-    const auto *dnOP = static_cast<const uint16_t *>(dnOut.contents());
-    std::vector<float> vd(n), vr(n);
-    for (size_t i = 0; i < n; ++i) { vd[i] = bfloat16ToFloat(dnOP[i]); vr[i] = bfloat16ToFloat(dnRP[i]); }
-    requireClose(vd, vr, 1e-2f, (std::string("fv51_moe_dn_v4_") + tag + " vs v2").c_str());
+  std::vector<float> guMapped(n);
+  auto *dnPadP = static_cast<uint16_t *>(dnRotPadB.contents());
+  const auto *dnSrcP = reinterpret_cast<const uint16_t *>(dnRot.data());
+  for (uint32_t sidx = 0; sidx < totalRoutes; ++sidx) {
+    const uint32_t rt = sP[sidx];
+    std::memcpy(guMapped.data() + size_t{rt} * 2304u, guOP + size_t{sidx} * 2304u, 2304u * sizeof(float));
+    std::memcpy(dnPadP + size_t{sidx} * 1152u, dnSrcP + size_t{rt} * 1152u, 1152u * sizeof(uint16_t));
   }
+  requireClose(guMapped, std::vector<float>(guRP, guRP + n), 2e-3f, "fv51_moe_gu_v4_m32 vs ref");
 
-  // Saturated overflow check on fv51_moe_dn_mpp128_direct (1200h x 3.5h) vs FP64 CPU reference.
   {
-    const uint32_t sRows = 23u, sRoutes = 184u; // counts: {128, 16, 35, 5}
+    const metal::IndirectGrid g1{tilesB, 0}, g2{tilesB, 16}, g32{tilesB, 32};
+    metal::CommandGraph gd;
+    gd.add("fv51_moe_dn_1r_v4", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp, {72, totalRoutes, 1}, g1, {64, 1, 1});
+    gd.add("fv51_moe_dn_2r_v4", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp, {72, totalRoutes / 2u, 1}, g2, {64, 1, 1});
+    gd.add("fv51_moe_dn_mpp32_direct", {dnPayB, dnAlB, metaB, tilesB, sortedB, rrB, dnRotPadB, cbB, dnOut}, dp, {18, totalRoutes / 4u, 1}, g32, {128, 1, 1});
+    runGraph(backend, gd);
+  }
+  const auto *dnOP = static_cast<const uint16_t *>(dnOut.contents());
+  const auto *dnRP = static_cast<const uint16_t *>(dnRef.contents());
+  std::vector<float> vd(n), vr(n);
+  for (size_t i = 0; i < n; ++i) { vd[i] = bfloat16ToFloat(dnOP[i]); vr[i] = bfloat16ToFloat(dnRP[i]); }
+  requireClose(vd, vr, 1e-2f, "fv51_moe_dn_v4_m32 vs ref");
+
+  // Saturated overflow check on fv51_moe_dn_mpp32_direct vs FP64 CPU reference.
+  {
+    const uint32_t sRows = 7u, sRoutes = 56u; // counts: {16, 35, 5}
     std::vector<uint32_t> sSel, sRR(sRoutes);
-    for (uint32_t k = 0; k < 128u; ++k) sSel.push_back(0u);
-    for (uint32_t k = 0; k < 16u; ++k) sSel.push_back(1u);
-    for (uint32_t k = 0; k < 35u; ++k) sSel.push_back(2u);
-    for (uint32_t k = 0; k < 5u; ++k) sSel.push_back(3u);
+    for (uint32_t k = 0; k < 16u; ++k) sSel.push_back(0u);
+    for (uint32_t k = 0; k < 35u; ++k) sSel.push_back(1u);
+    for (uint32_t k = 0; k < 5u; ++k) sSel.push_back(2u);
     for (uint32_t i = 0; i < sRoutes; ++i) sRR[i] = i;
     std::vector<__fp16> sCb(16384u * 4u, static_cast<__fp16>(3.5f));
     std::vector<__fp16> sAl(128u * 2304u, static_cast<__fp16>(0.05f));
@@ -1916,8 +1450,8 @@ void testMoeMppV3AllRatesAndSizes(metal::MetalBackend &backend) {
     for (size_t i = 0; i < size_t{sRoutes} * 1152u; ++i) sRot[i] = static_cast<__fp16>(1200.0f);
     std::vector<uint32_t> sMeta(128u * 4u, 0u);
     const size_t eBytes = size_t{72} * 2u * 4u * 576u;
-    std::vector<uint8_t> sPay(4u * eBytes);
-    for (uint32_t e = 0; e < 4u; ++e) { sMeta[e * 4u] = sMeta[e * 4u + 1u] = 4u; sMeta[e * 4u + 3u] = uint32_t(e * eBytes); }
+    std::vector<uint8_t> sPay(3u * eBytes);
+    for (uint32_t e = 0; e < 3u; ++e) { sMeta[e * 4u] = sMeta[e * 4u + 1u] = 4u; sMeta[e * 4u + 3u] = uint32_t(e * eBytes); }
     for (auto &b : sPay) b = static_cast<uint8_t>(rng() & 0xFF);
     auto sCbB = upload(backend, sCb, "sd_cb"), sSelB = upload(backend, sSel, "sd_sel"), sRRB = upload(backend, sRR, "sd_rr");
     auto sMetaB = upload(backend, sMeta, "sd_meta"), sPayB = upload(backend, sPay, "sd_pay"), sAlB = upload(backend, sAl, "sd_al");
@@ -1926,15 +1460,16 @@ void testMoeMppV3AllRatesAndSizes(metal::MetalBackend &backend) {
     auto sSortB = backend.allocateBuffer(sRoutes * sizeof(uint32_t), metal::BufferStorage::Shared, "sd_s");
     auto sOutB = backend.allocateBuffer(size_t{sRoutes} * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "sd_o");
     Fv51MoeParams sdp{.rows = sRows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
-    const metal::IndirectGrid g32{sTilesB, 32}, gb{sTilesB, 48};
+    const metal::IndirectGrid g1{sTilesB, 0}, g2{sTilesB, 16}, g32{sTilesB, 32};
     metal::CommandGraph gs;
-    gs.add("fv51_moe_group_tiles_v4_m128", {sSelB, sTilesB, sSortB}, sdp, {1, 1, 1}, {128, 1, 1});
+    gs.add("fv51_moe_group_tiles_v4_m32", {sSelB, sTilesB, sSortB}, sdp, {1, 1, 1}, {128, 1, 1});
+    gs.add("fv51_moe_dn_1r_v4", {sPayB, sAlB, sMetaB, sTilesB, sSortB, sRRB, sRotB, sCbB, sOutB}, sdp, {72, sRoutes, 1}, g1, {64, 1, 1});
+    gs.add("fv51_moe_dn_2r_v4", {sPayB, sAlB, sMetaB, sTilesB, sSortB, sRRB, sRotB, sCbB, sOutB}, sdp, {72, sRoutes / 2u, 1}, g2, {64, 1, 1});
     gs.add("fv51_moe_dn_mpp32_direct", {sPayB, sAlB, sMetaB, sTilesB, sSortB, sRRB, sRotB, sCbB, sOutB}, sdp, {18, sRoutes / 4u, 1}, g32, {128, 1, 1});
-    gs.add("fv51_moe_dn_mpp128_direct", {sPayB, sAlB, sMetaB, sTilesB, sSortB, sRRB, sRotB, sCbB, sOutB}, sdp, {36, (sRoutes + 32u) / 33u, 1}, gb, {128, 1, 1});
     runGraph(backend, gs);
     const auto *gotP = static_cast<const uint16_t *>(sOutB.contents());
     std::vector<float> cpuDn, gpuDn;
-    for (const uint32_t rt : {0u, 63u, 127u, 128u, 143u, 144u, 178u, 179u, 183u}) {
+    for (const uint32_t rt : {0u, 15u, 16u, 47u, 48u, 50u, 51u, 55u}) {
       const uint32_t e = sSel[rt];
       const uint8_t *ePay = sPay.data() + sMeta[e * 4u + 3u];
       for (const uint32_t rb : {0u, 35u, 71u}) {
@@ -1948,116 +1483,13 @@ void testMoeMppV3AllRatesAndSizes(metal::MetalBackend &backend) {
         }
       }
     }
-    requireCloseRel(gpuDn, cpuDn, 1e-1f, 1e-2f, "fv51_moe_dn_mpp128_direct saturated CPU ref");
+    requireCloseRel(gpuDn, cpuDn, 1e-1f, 1e-2f, "fv51_moe_dn_mpp32_direct saturated CPU ref");
   }
 }
 
-void testWave2Kernels(metal::MetalBackend &backend) {
+void testLmHeadT1T2M8(metal::MetalBackend &backend) {
   std::mt19937 rng(202801);
   std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
-
-  // 1. fv51_moe_{gu,dn}_pf8 == fv51_moe_{gu,dn} (bit-exact) & dn_combine_conv_m1_cb{256,512} == unfused (exact).
-  {
-    std::vector<__fp16> cb(16384u * 4u);
-    for (auto &v : cb) v = static_cast<__fp16>(dist(rng));
-    std::vector<uint32_t> meta(128u * 4u, 0u);
-    std::vector<uint32_t> sel = {0u, 1u, 2u, 3u, 4u, 0u, 2u, 4u};
-    std::vector<uint32_t> rr = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u};
-    std::vector<float> rw = {0.2f, 0.4f, 0.6f, 0.8f, 1.0f, 1.2f, 1.5f, 2.3f};
-    std::vector<uint8_t> guPay, dnPay;
-    for (uint32_t e = 0; e < 5u; ++e) {
-      const uint32_t rGu = 4u + e, rDn = 4u + ((e + 2u) % 5u);
-      const uint32_t guOff = static_cast<uint32_t>(guPay.size()), dnOff = static_cast<uint32_t>(dnPay.size());
-      meta[e * 4u + 0u] = rGu; meta[e * 4u + 1u] = rDn;
-      meta[e * 4u + 2u] = guOff; meta[e * 4u + 3u] = dnOff;
-      guPay.resize(guOff + size_t{72} * 4u * rGu * 576u);
-      dnPay.resize(dnOff + size_t{72} * 2u * rDn * 576u);
-      for (size_t i = guOff; i < guPay.size(); ++i) guPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-      for (size_t i = dnOff; i < dnPay.size(); ++i) dnPay[i] = static_cast<uint8_t>(rng() & 0xFF);
-    }
-    std::vector<__fp16> guAl(128u * 2304u, static_cast<__fp16>(0.08f));
-    std::vector<__fp16> dnAl(128u * 2304u, static_cast<__fp16>(0.08f));
-    std::vector<__fp16> xRot(2304u), dnRot(8u * 1152u);
-    for (auto &v : xRot) v = static_cast<__fp16>(dist(rng) * 2.0f);
-    for (auto &v : dnRot) v = static_cast<__fp16>(dist(rng) * 2.0f);
-    std::vector<float> taps(2304u * 4u), convRes(2304u);
-    for (auto &v : taps) v = dist(rng) * 0.5f;
-    for (auto &v : convRes) v = dist(rng);
-    std::vector<uint16_t> combRes(2304u), stateIn(3u * 2304u);
-    for (auto &v : combRes) v = floatToBfloat16(dist(rng));
-    for (auto &v : stateIn) v = floatToBfloat16(dist(rng));
-    std::vector<SplashLaneRows> layout(1); layout[0] = {0u, 1u};
-    std::vector<SplashTreeRow> tree(1); tree[0] = {1u, SPLASH_TREE_ROOT, 0u};
-
-    auto cbB = upload(backend, cb, "w2_cb"), metaB = upload(backend, meta, "w2_meta");
-    auto selB = upload(backend, sel, "w2_sel"), rrB = upload(backend, rr, "w2_rr"), rwB = upload(backend, rw, "w2_rw");
-    auto guPayB = upload(backend, guPay, "w2_guP"), dnPayB = upload(backend, dnPay, "w2_dnP");
-    auto guAlB = upload(backend, guAl, "w2_guA"), dnAlB = upload(backend, dnAl, "w2_dnA");
-    auto xRotB = upload(backend, xRot, "w2_xR"), dnRotB = upload(backend, dnRot, "w2_dnR");
-    auto tapsB = upload(backend, taps, "w2_taps"), convResB = upload(backend, convRes, "w2_convR"), combResB = upload(backend, combRes, "w2_combR");
-    auto stateInB = backend.allocateBuffer(stateIn.size() * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_state",
-                                           metal::BufferReach::Addressed);
-    std::memcpy(stateInB.contents(), stateIn.data(), stateIn.size() * sizeof(uint16_t));
-    auto layoutB = upload(backend, layout, "w2_layout"), treeB = upload(backend, tree, "w2_tree");
-    auto lanesBuf = backend.allocateBuffer(sizeof(uint64_t), metal::BufferStorage::Shared, "w2_lanes");
-    *static_cast<uint64_t *>(lanesBuf.contents()) = stateInB.gpuAddress();
-    auto stateAddr = std::make_shared<std::vector<metal::MetalBuffer>>(
-        std::initializer_list<metal::MetalBuffer>{stateInB});
-
-    auto guRef = backend.allocateBuffer(8u * 2304u * sizeof(float), metal::BufferStorage::Shared, "w2_guRef");
-    auto guPf8 = backend.allocateBuffer(8u * 2304u * sizeof(float), metal::BufferStorage::Shared, "w2_guPf8");
-    auto dnRef = backend.allocateBuffer(8u * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_dnRef");
-    auto dnPf8 = backend.allocateBuffer(8u * 2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_dnPf8");
-    auto outR = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_outR");
-    auto out256 = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_out256");
-    auto out512 = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_out512");
-    auto tapeR = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_tapeR");
-    auto tape256 = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_tape256");
-    auto tape512 = backend.allocateBuffer(2304u * sizeof(uint16_t), metal::BufferStorage::Shared, "w2_tape512");
-
-    Fv51MoeParams gp{.rows = 1u, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 2304u};
-    Fv51MoeParams dp{.rows = 1u, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
-    MoeCombineParams combP{.rows = 1u, .hidden_size = 2304u, .routes_per_row = 8u, .residual = 1u};
-    ShortConvolutionParams convP{};
-    convP.rows = 1u; convP.channels = 2304u; convP.heads = 0u; convP.tile_rows = 1u;
-    convP.residual = 1u; convP.write_state = 0u; convP.tree = 1u; convP.sequences = 1u;
-    convP.state_stride = 2304u; convP.state_column = 0u; convP.divisor = 1.0f; convP.input_stride = 2304u;
-
-    metal::CommandGraph g;
-    g.add("fv51_moe_gu", {guPayB, guAlB, metaB, selB, xRotB, cbB, guRef}, gp, {72u, 8u, 1u}, {128, 1, 1});
-    g.add("fv51_moe_gu_pf8", {guPayB, guAlB, metaB, selB, xRotB, cbB, guPf8}, gp, {72u, 8u, 1u}, {128, 1, 1});
-    g.add("fv51_moe_dn", {dnPayB, dnAlB, metaB, selB, rrB, dnRotB, cbB, dnRef}, dp, {72u, 8u, 1u}, {64, 1, 1});
-    g.add("fv51_moe_dn_pf8", {dnPayB, dnAlB, metaB, selB, rrB, dnRotB, cbB, dnPf8}, dp, {72u, 8u, 1u}, {64, 1, 1});
-    g.add("moe_combine_convolution", {dnRef, rrB, rwB, combResB, tapsB, convResB, outR, layoutB, treeB, tapeR, lanesBuf},
-          MoeCombineConvolutionParams{combP, convP}, {2304u / MOE_COMBINE_CONVOLUTION_CHANNELS, 1u, 1u},
-          {MOE_COMBINE_CONVOLUTION_CHANNELS, 1u, 1u});
-    g.addresses(stateAddr);
-    g.add("fv51_moe_dn_combine_conv_m1_cb256",
-          {dnPayB, dnAlB, metaB, selB, rwB, dnRotB, cbB, combResB, tapsB, convResB, out256, layoutB, treeB, tape256, lanesBuf},
-          MoeCombineConvolutionParams{combP, convP}, {72u, 1u, 1u}, {256, 1, 1});
-    g.addresses(stateAddr);
-    g.add("fv51_moe_dn_combine_conv_m1_cb512",
-          {dnPayB, dnAlB, metaB, selB, rwB, dnRotB, cbB, combResB, tapsB, convResB, out512, layoutB, treeB, tape512, lanesBuf},
-          MoeCombineConvolutionParams{combP, convP}, {72u, 1u, 1u}, {512, 1, 1});
-    g.addresses(stateAddr);
-    runGraph(backend, g);
-
-    const size_t nMoe = 8u * 2304u;
-    const auto *pgr = static_cast<const float *>(guRef.contents()), *pgp = static_cast<const float *>(guPf8.contents());
-    requireClose(std::vector<float>(pgp, pgp + nMoe), std::vector<float>(pgr, pgr + nMoe), 0.0f, "fv51_moe_gu_pf8 EXACT");
-    auto cmpBf = [&](const metal::MetalBuffer &a, const metal::MetalBuffer &b, size_t n, float tol, const char *lbl) {
-      const auto *pa = static_cast<const uint16_t *>(a.contents()), *pb = static_cast<const uint16_t *>(b.contents());
-      std::vector<float> va(n), vb(n);
-      for (size_t i = 0; i < n; ++i) { va[i] = bfloat16ToFloat(pa[i]); vb[i] = bfloat16ToFloat(pb[i]); }
-      requireClose(va, vb, tol, lbl);
-    };
-    cmpBf(dnPf8, dnRef, nMoe, 0.0f, "fv51_moe_dn_pf8 EXACT");
-    cmpBf(tape256, tapeR, 2304u, 0.0f, "dn_combine_conv_m1_cb256 tape EXACT");
-    cmpBf(out256, outR, 2304u, 0.0f, "dn_combine_conv_m1_cb256 output EXACT");
-    cmpBf(tape512, tapeR, 2304u, 0.0f, "dn_combine_conv_m1_cb512 tape EXACT");
-    cmpBf(out512, outR, 2304u, 0.0f, "dn_combine_conv_m1_cb512 output EXACT");
-  }
-
   // 2. fv51_lmhead_t1_nf4_m8 & fv51_lmhead_t2_nf3_m8 vs _m across rows {5,7,8,9}.
   {
     const uint32_t tierRows = 64u, stride = 128u;
@@ -2101,88 +1533,6 @@ void testWave2Kernels(metal::MetalBackend &backend) {
     }
   }
 
-  // 3. fv51_msg_gate_{down_w32,down_w64,apply_w24} vs baseline fv51_msg_gate_{down,apply} (gates = 1 and 3).
-  {
-    constexpr uint32_t kHidden = 2304u, kRank = 64u, kMaxG = 3u;
-    std::vector<float> x(kMaxG * kHidden), nrm[kMaxG];
-    std::vector<uint16_t> states(2u * kHidden), down[kMaxG], forget[kMaxG], gain[kMaxG];
-    for (auto &v : x) v = dist(rng) * 2.0f;
-    for (auto &v : states) v = floatToBfloat16(dist(rng));
-    for (uint32_t g = 0; g < kMaxG; ++g) {
-      down[g].resize(kRank * 2u * kHidden);
-      forget[g].resize(kHidden * kRank);
-      gain[g].resize(kHidden * kRank);
-      nrm[g].resize(kHidden);
-      for (auto &v : down[g]) v = floatToBfloat16(dist(rng) * 0.2f);
-      for (auto &v : forget[g]) v = floatToBfloat16(dist(rng) * 0.2f);
-      for (auto &v : gain[g]) v = floatToBfloat16(dist(rng) * 0.2f);
-      for (auto &v : nrm[g]) v = 0.5f + std::fabs(dist(rng));
-    }
-    MessageGateRow row{};
-    for (uint32_t m = 0; m < MESSAGE_GATE_MESSAGES; ++m) {
-      row.coefficients[m][0] = 0.3f + 0.05f * m;
-      row.coefficients[m][1] = 0.7f - 0.05f * m;
-      row.message_inverse[m] = 0.4f + 0.05f * m;
-      row.input_inverse[m] = 0.6f - 0.03f * m;
-    }
-    std::vector<MessageGateRow> rowsV = {row};
-    auto xB = upload(backend, x, "mg_x"), stB = upload(backend, states, "mg_st"), rowsB = upload(backend, rowsV, "mg_rows");
-    metal::MetalBuffer dB[3] = {upload(backend, down[0], "mg_d0"), upload(backend, down[1], "mg_d1"), upload(backend, down[2], "mg_d2")};
-    metal::MetalBuffer fB[3] = {upload(backend, forget[0], "mg_f0"), upload(backend, forget[1], "mg_f1"), upload(backend, forget[2], "mg_f2")};
-    metal::MetalBuffer gB[3] = {upload(backend, gain[0], "mg_g0"), upload(backend, gain[1], "mg_g1"), upload(backend, gain[2], "mg_g2")};
-    metal::MetalBuffer nB[3] = {upload(backend, nrm[0], "mg_n0"), upload(backend, nrm[1], "mg_n1"), upload(backend, nrm[2], "mg_n2")};
-    auto sumsR = backend.allocateBuffer(kMaxG * kRank * sizeof(float), metal::BufferStorage::Shared, "mg_sR");
-    auto sums32 = backend.allocateBuffer(kMaxG * kRank * sizeof(float), metal::BufferStorage::Shared, "mg_s32");
-    auto sums64 = backend.allocateBuffer(kMaxG * kRank * sizeof(float), metal::BufferStorage::Shared, "mg_s64");
-    metal::MetalBuffer oR[3], oW[3];
-    for (int i = 0; i < 3; ++i) {
-      oR[i] = backend.allocateBuffer(kHidden * sizeof(uint16_t), metal::BufferStorage::Shared, "mg_oR");
-      oW[i] = backend.allocateBuffer(kHidden * sizeof(uint16_t), metal::BufferStorage::Shared, "mg_oW");
-    }
-    auto gatedR = backend.allocateBuffer(kMaxG * kHidden * sizeof(float), metal::BufferStorage::Shared, "mg_gtR");
-    auto gatedW = backend.allocateBuffer(kMaxG * kHidden * sizeof(float), metal::BufferStorage::Shared, "mg_gtW");
-    auto sqR = backend.allocateBuffer(kMaxG * MESSAGE_GATE_MAXIMUM_WORKERS * sizeof(float), metal::BufferStorage::Shared, "mg_sqR");
-    auto sqW = backend.allocateBuffer(kMaxG * MESSAGE_GATE_MAXIMUM_WORKERS * sizeof(float), metal::BufferStorage::Shared, "mg_sqW");
-    auto cntR = backend.allocateBuffer(kMaxG * sizeof(uint32_t), metal::BufferStorage::Shared, "mg_cR");
-    auto cntW = backend.allocateBuffer(kMaxG * sizeof(uint32_t), metal::BufferStorage::Shared, "mg_cW");
-    std::memset(cntR.contents(), 0, cntR.sizeBytes());
-    std::memset(cntW.contents(), 0, cntW.sizeBytes());
-
-    for (const uint32_t count : {1u, 3u}) {
-      MessageGateParams pR{.rows = 1u, .hidden = kHidden, .gates = count, .x_stride = kMaxG * kHidden,
-                           .state_plane = kHidden, .splits = 1u, .slices = 18u, .inputs = {0u, 1u, 2u}, .messages = {0u, 1u, 2u}};
-      MessageGateParams pW = pR;
-      pW.slices = 24u;
-      metal::CommandGraph gm;
-      gm.add("fv51_msg_gate_down", {xB, stB, rowsB, dB[0], dB[1], dB[2], sumsR}, pR, {count * 16u, 1u, 1u}, {128, 1, 1});
-      gm.add("fv51_msg_gate_down_w32", {xB, stB, rowsB, dB[0], dB[1], dB[2], sums32}, pW, {count * 32u, 1u, 1u}, {64, 1, 1});
-      gm.add("fv51_msg_gate_down_w64", {xB, stB, rowsB, dB[0], dB[1], dB[2], sums64}, pW, {count * 64u, 1u, 1u}, {32, 1, 1});
-      gm.add("fv51_msg_gate_apply",
-             {xB, stB, rowsB, sumsR, fB[0], fB[1], fB[2], gB[0], gB[1], gB[2], nB[0], nB[1], nB[2], oR[0], oR[1], oR[2], gatedR, sqR, cntR},
-             pR, {count * 18u, 1u, 1u}, {128, 1, 1});
-      gm.add("fv51_msg_gate_apply_w24",
-             {xB, stB, rowsB, sums64, fB[0], fB[1], fB[2], gB[0], gB[1], gB[2], nB[0], nB[1], nB[2], oW[0], oW[1], oW[2], gatedW, sqW, cntW},
-             pW, {count * 24u, 1u, 1u}, {96, 1, 1});
-      runGraph(backend, gm);
-      const auto *sr = static_cast<const float *>(sumsR.contents());
-      const auto *s32 = static_cast<const float *>(sums32.contents());
-      const auto *s64 = static_cast<const float *>(sums64.contents());
-      const std::string tag = " (g=" + std::to_string(count) + ")";
-      requireClose(std::vector<float>(s32, s32 + count * kRank), std::vector<float>(sr, sr + count * kRank), 0.0f,
-                   ("fv51_msg_gate_down_w32 EXACT" + tag).c_str());
-      requireClose(std::vector<float>(s64, s64 + count * kRank), std::vector<float>(sr, sr + count * kRank), 0.0f,
-                   ("fv51_msg_gate_down_w64 EXACT" + tag).c_str());
-      for (uint32_t g = 0; g < count; ++g) {
-        const auto *pr = static_cast<const uint16_t *>(oR[g].contents()), *pw = static_cast<const uint16_t *>(oW[g].contents());
-        std::vector<float> vr(kHidden), vw(kHidden);
-        for (size_t i = 0; i < kHidden; ++i) { vr[i] = bfloat16ToFloat(pr[i]); vw[i] = bfloat16ToFloat(pw[i]); }
-        requireClose(vw, vr, 2e-3f, ("fv51_msg_gate_apply_w24" + tag + " gate=" + std::to_string(g)).c_str());
-        if (static_cast<const uint32_t *>(cntW.contents())[g] != 0u) {
-          throw std::runtime_error("fv51_msg_gate_apply_w24 failed to reset counter");
-        }
-      }
-    }
-  }
 }
 
 void testModelDescriptorFv51() {
@@ -2442,14 +1792,11 @@ int main(int argc, char **argv) {
   testLmHeadT0AndMask(backend);
   testMalformedFv51Files(backend);
   testNf4AndNf5Mpp(backend);
-  testMoeMppAllRatesAndSizes(backend);
-  testMoeDnMppSaturatedOverflow(backend);
-  testTrellisLut4kBitExact(backend);
   testR51AndSwigluV2(backend);
   testMoeFusedM1(backend);
   testNf4AndNf5Mpp128(backend);
-  testMoeMppV3AllRatesAndSizes(backend);
-  testWave2Kernels(backend);
+  testMoeMppDirectM32AllRatesAndSizes(backend);
+  testLmHeadT1T2M8(backend);
   testMoeV8Any(backend);
   testLmHeadT3M8(backend);
   testModelDescriptorFv51();

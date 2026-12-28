@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -19,18 +20,19 @@ from pathlib import Path
 from tokenizers import Tokenizer
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORK_SPLASH = Path("/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash")
-TEXT_MODEL_ROOT = Path((WORK_SPLASH / "run/text.path").read_text().strip())
-PREFIX_FILE = WORK_SPLASH / "run/prefix.txt"
 METALLIB = REPO_ROOT / "build/neutrino.metallib"
 GREEDY_BIN = REPO_ROOT / "build/engine-tests/neutrino-greedy"
 PROFILE_BIN = REPO_ROOT / "build/engine-tests/decode-profile"
 
 
-def ensure_gpu_idle() -> None:
-    proc = subprocess.run(["pgrep", "-fl", "app.fermion.neutrino2"], capture_output=True, text=True)
-    if proc.returncode == 0 and proc.stdout.strip():
-        raise RuntimeError(f"Live Fermion service is active; aborting benchmark:\n{proc.stdout.strip()}")
+def require_path(value: str | None, env_name: str, label: str) -> Path:
+    raw = value or os.environ.get(env_name, "")
+    if not raw:
+        raise SystemExit(f"error: {label} is required (pass CLI flag or set {env_name})")
+    path = Path(raw).expanduser().resolve()
+    if not path.exists():
+        raise SystemExit(f"error: {label} does not exist: {path}")
+    return path
 
 
 def make_prompt_tokens(base_ids: list[int], target_len: int) -> list[int]:
@@ -44,11 +46,11 @@ def make_prompt_tokens(base_ids: list[int], target_len: int) -> list[int]:
     return out
 
 
-def run_greedy(pfile: Path, kv_fmt: str, max_new: int) -> dict:
+def run_greedy(pfile: Path, model_root: Path, kv_fmt: str, max_new: int) -> dict:
     cmd = [
         str(GREEDY_BIN),
         str(METALLIB),
-        str(TEXT_MODEL_ROOT),
+        str(model_root),
         "--prompt",
         str(pfile),
         "--max-new-tokens",
@@ -64,11 +66,11 @@ def run_greedy(pfile: Path, kv_fmt: str, max_new: int) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def run_profile_decode(pfile: Path, prompt_tokens: int, kv_fmt: str) -> dict:
+def run_profile_decode(pfile: Path, model_root: Path, prompt_tokens: int, kv_fmt: str) -> dict:
     cmd = [
         str(PROFILE_BIN),
         str(METALLIB),
-        str(TEXT_MODEL_ROOT),
+        str(model_root),
         "--prompt",
         str(pfile),
         "--prompt-tokens",
@@ -128,11 +130,14 @@ def compare_tokens(a: list[int], b: list[int]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=str(REPO_ROOT / "benchmarks/results/m4_kv.json"))
+    parser.add_argument("--model-root", default=None, help="Prepared text model root (or NEUTRINO_MODEL_ROOT)")
+    parser.add_argument("--prompt-file", default=None, help="Space-separated token IDs file (or NEUTRINO_PROMPT_FILE)")
     args = parser.parse_args()
 
-    ensure_gpu_idle()
-    tok = Tokenizer.from_file(str(TEXT_MODEL_ROOT / "tokenizer/tokenizer.json"))
-    base_ids = [int(x) for x in PREFIX_FILE.read_text().split()]
+    text_model_root = require_path(args.model_root, "NEUTRINO_MODEL_ROOT", "--model-root")
+    prefix_file = require_path(args.prompt_file, "NEUTRINO_PROMPT_FILE", "--prompt-file")
+    tok = Tokenizer.from_file(str(text_model_root / "tokenizer/tokenizer.json"))
+    base_ids = [int(x) for x in prefix_file.read_text().split()]
 
     # Exact KV VRAM for 48 effective layers x 8 KV heads x 128 head_dim (K + V).
     layers, kv_heads, head_dim = 48, 8, 128
@@ -157,8 +162,8 @@ def main() -> int:
         for name, length, max_new in [("p397", 397, 32), ("p2048", 2048, 16), ("p8192", 8192, 16)]:
             pfile = tdir / f"{name}.txt"
             pfile.write_text(" ".join(map(str, make_prompt_tokens(base_ids, length))))
-            r_i8 = run_greedy(pfile, "int8", max_new)
-            r_q4 = run_greedy(pfile, "q4rot", max_new)
+            r_i8 = run_greedy(pfile, text_model_root, "int8", max_new)
+            r_q4 = run_greedy(pfile, text_model_root, "q4rot", max_new)
             cmp_r = compare_tokens(r_i8["generated_tokens"], r_q4["generated_tokens"])
             med_i8 = statistics.median(r_i8["decode_gpu_ms"]) if r_i8["decode_gpu_ms"] else None
             med_q4 = statistics.median(r_q4["decode_gpu_ms"]) if r_q4["decode_gpu_ms"] else None
@@ -186,7 +191,7 @@ def main() -> int:
             pfile.write_text(" ".join(map(str, ids)))
             entry = {"length": len(ids), "depth": depth, "passkey": passkey}
             for fmt in ("int8", "q4rot"):
-                res = run_greedy(pfile, fmt, 24)
+                res = run_greedy(pfile, text_model_root, fmt, 24)
                 text = tok.decode(res["generated_tokens"])
                 hit = passkey in text
                 med_ms = statistics.median(res["decode_gpu_ms"]) if res["decode_gpu_ms"] else None
@@ -213,10 +218,10 @@ def main() -> int:
             entry = {}
             for fmt in ("int8", "q4rot"):
                 if length <= 16384:
-                    prof = run_profile_decode(pfile, length, fmt)
+                    prof = run_profile_decode(pfile, text_model_root, length, fmt)
                     entry[fmt] = prof
                 else:
-                    res = run_greedy(pfile, fmt, 16)
+                    res = run_greedy(pfile, text_model_root, fmt, 16)
                     med_ms = statistics.median(res["decode_gpu_ms"])
                     entry[fmt] = {
                         "fused_ms": round(med_ms, 3),

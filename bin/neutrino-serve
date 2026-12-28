@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 
-# Refuse to collide with the live Fermion service port (8000) unless explicitly overridden.
+# Refuse to collide with the live Fermion service port (8000).
 HOST="127.0.0.1"
 PORT="8088"
 KV_FORMAT="int8"
@@ -44,9 +44,9 @@ fi
 PY=""
 for cand in \
   "${NEUTRINO_PYTHON:-}" \
-  "/Users/dawei/.local/share/uv/tools/rapid-mlx/bin/python" \
-  "/Users/dawei/Documents/Codex/2026-12-26/new-chat-3/work/splash/src/.venv/bin/python" \
-  "$(command -v python3)"; do
+  "$ROOT/.venv/bin/python" \
+  "$(command -v python3 || true)" \
+  "$(command -v python || true)"; do
   if [[ -n "$cand" && -x "$cand" ]] && "$cand" -c "import tokenizers, PIL, numpy, jinja2" >/dev/null 2>&1; then
     PY="$cand"
     break

@@ -327,7 +327,6 @@ Inkling2LoopWeights loadFv51Inkling2LoopWeights(metal::MetalBackend &backend, In
 
   auto fv51 = std::make_shared<ops::Fv51InklingWeights>();
   fv51->vocabLutI8 = fv.view(backend, "vocab_lut_i8");
-  fv51->expLutI8 = fv.view(backend, "exp_lut_i8");
   fv51->vocabCb128k = fv.view(backend, "vocab_cb128k");
   fv51->expCb128k = fv.view(backend, "exp_cb128k");
 
