@@ -10,17 +10,22 @@ Built from the Apache-2.0 Splash PR #1489 FV51 baseline, stripped to the Neutrin
 
 ### Prefill vs Fermion `0.3.39` (100% Exact Greedy Parity Across All Cases)
 
-| Prompt | M1 Baseline | Fermion `0.3.39` | M2 Tuned (`matmul2d`) | M3 (`R51_V2`) | M3.5 (`7f08576`) | Speedup vs Fermion / M1 | Parity |
-|---|---:|---:|---:|---:|---:|---|---|
-| **`p397`** | `1,369.3 ms` (`289.9 t/s`) | `588.4 ms` (`674.7 t/s`) | `641.7 ms` (`618.7 t/s`) | `620.1 ms` (`640.2 t/s`) | **`554.6 ms` (`715.9 t/s`)** | **1.06× / 2.47×** | `32/32` (`100%`) |
-| **`p2048`** | `6,873.1 ms` (`298.0 t/s`) | `3,110.2 ms` (`658.5 t/s`) | `2,859.4 ms` (`716.2 t/s`) | `2,734.5 ms` (`749.0 t/s`) | **`2,429.4 ms` (`843.0 t/s`)** | **1.28× / 2.83×** | `16/16` (`100%`) |
-| **`p8192`** | `27,662.8 ms` (`296.1 t/s`) | `13,361.4 ms` (`613.1 t/s`) | `11,648.3 ms` (`703.3 t/s`) | `11,179.3 ms` (`732.8 t/s`) | **`9,976.8 ms` (`821.1 t/s`)** | **1.34× / 2.77×** | `4/4` (`100%`) |
+| Prompt | M1 Baseline | Fermion `0.3.39` | M2 Tuned (`matmul2d`) | M3 (`R51_V2`) | M3.5 (`7f08576`) | M6 (`m6_parity.json`) | Speedup vs Fermion / M1 | Parity |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| **`p397`** | `1,369.3 ms` (`289.9 t/s`) | `585.3 ms` (`678.3 t/s`) | `641.7 ms` (`618.7 t/s`) | `620.1 ms` (`640.2 t/s`) | `554.6 ms` (`715.9 t/s`) | **`554.2 ms` (`716.4 t/s`)** | **1.06× / 2.47×** | `32/32` (`100%`) |
+| **`p2048`** | `6,873.1 ms` (`298.0 t/s`) | `3,084.1 ms` (`664.0 t/s`) | `2,859.4 ms` (`716.2 t/s`) | `2,734.5 ms` (`749.0 t/s`) | `2,429.4 ms` (`843.0 t/s`) | **`2,398.6 ms` (`853.8 t/s`)** | **1.29× / 2.87×** | `16/16` (`100%`) |
+| **`p8192`** | `27,662.8 ms` (`296.1 t/s`) | `13,324.0 ms` (`614.8 t/s`) | `11,648.3 ms` (`703.3 t/s`) | `11,179.3 ms` (`732.8 t/s`) | `9,976.8 ms` (`821.1 t/s`) | **`9,890.3 ms` (`828.3 t/s`)** | **1.35× / 2.80×** | `4/4` (`100%`) |
 
 - Per-kernel `text_2048_prefill`: attention linear `MPP128` reaches `~10.2–11.0 TFLOP/s` (`qkv=298 ms`, `o=137 ms`, `kv_nf5=68 ms`); contiguous sorted-route direct-A MoE `MPP32` reaches `~8.2 TFLOP/s` (`gu=1,037 ms`, `dn=530 ms`).
-- Single-step `decode-profile` (`text_397`, `int8`): **B1 decode** `17.69 ms` (`926` dispatches; active weight floor at 345 GB/s is `~4.6–4.7 ms`), **V8 verify** `49.16 ms` (`1,119` dispatches; `fv51_lmhead_t1_nf4_m8` improved tier-1 head `0.26 → 0.245 ms`).
-- **Live HTTP E2E with DFlash2 speculative decoding (`127.0.0.1:8088`)**:
-  - `int8`: **`141.0 tok/s`** SSE decode (`TTFT 90.5 ms`, `72.9%` draft acceptance across `240` drafted tokens)
-  - `q4rot`: **`140.1 tok/s`** SSE decode (`TTFT 150.3 ms`, `87.5%` draft acceptance across `152` drafted tokens)
+- Single-step `decode-profile` (`text_397`, `int8`, `m6_fast.json`):
+  - **B1 decode**: `17.66 ms` (`926` dispatches; active weight floor at 345 GB/s is `~4.6–4.7 ms`).
+  - **V8 verify**: **`45.28 ms` (`975` dispatches)** — down from `49.16 ms` (`1,119` dispatches, M3.5) / `48.37 ms` (`legacy`), eliminating **192 indirect dispatches & full-GPU barriers** per V8 step via single-wave LPT `fv51_moe_{topk_group_v8,gu,dn}_any` (`gu_any=17.450 ms`, `dn_any=10.628 ms`, `topk_group_v8_any=0.507 ms`), pairwise `kNf4H2[256]` folded into `fv51_nf4_g128_o_m` (`1.676 ms`), low-reg `fv51_lmhead_t2_nf3_m8` (`kNf3H2[64]`, `1.045 ms`), and 8-row `fv51_lmhead_t3_trellis_m8` (`0.800 ms`).
+- **Lossless DFlash2 CLI (`neutrino-greedy`, default `--step-rows auto` vs `--step-rows 1`, `int8`)**:
+  - `p397` (`64` tok): exact `64/64`, `avg_cyc=45.70 ms`, `9.00 tok/cyc` → **`196.9 tok/s`**
+  - `p2048` (`32` tok): exact `32/32`, `avg_cyc=46.62 ms`, `10.33 tok/cyc` → **`221.7 tok/s`**
+- **Live HTTP E2E with DFlash2 speculative decoding (`127.0.0.1:8088`, `m6_e2e.json`)**:
+  - `int8`: **`149.9 tok/s`** SSE decode (`TTFT 92.0 ms`, `124` completion tokens; up from `141.0 tok/s` in M5); vision `auto` (`446` tok) & `low` (`309` tok) PASS.
+  - `q4rot`: **`140.5 tok/s`** SSE decode (`TTFT 153.2 ms`, `129` completion tokens); vision `auto` (`446` tok) PASS.
 
 ### M4 Compact Rotated 4-bit KV Cache (`--kv-format q4rot`)
 
@@ -48,6 +53,19 @@ Orthogonal in-register 128-pt Walsh-Hadamard transform (`H_128`) on clipped `K`,
 - `--vision-budget auto` (default) scores edge/gradient density on a ≤256 px thumbnail (<2 ms CPU) and caps smooth images at `576` tokens, UI/slides at `1,024` tokens, and dense OCR/code up to `2,048+` tokens; OpenAI `image_url.detail: "low"` caps at `256` tokens and `"high"` uses the full `--max-image-pixels` ceiling. Multi-image turns share budget down to a `256`-token floor per image.
 - Verified live on `127.0.0.1:8088`: synthetic `"CODE 749"` + geometric shapes recognized accurately under both `detail: "auto"` (`446` prompt tokens) and `detail: "low"` (`309` prompt tokens, `-137` tokens saved).
 
+### M6 DFlash2 Speculative Decode Push & M4 Max Roof Characterization
+
+- **Single-wave LPT V8 MoE (`NEUTRINO_FV51_MOE_V8_MODE=any`, default):** Parallel 4-SG top-8 routing + grouping (`fv51_moe_topk_group_v8_any`, 0 TG barriers inside top-8) feeding single-wave `4r → 2r → 1r` LPT indirect dispatches (`fv51_moe_gu_any`, `fv51_moe_dn_any` with mandatory FP32 accumulators). Cuts V8 `gu+dn` from `32.45 → 28.08 ms` and drops V8 dispatches to `975`.
+- **Pairwise NF4/NF3 LUTs & 8-row LM-heads:** Folded `kNf4H2[256]` (1 KB) into `fv51_nf4_g128_o_m` (`1.676 ms`, `-4.4%` vs `1.755 ms`, bit-exact); low-reg `fv51_lmhead_t2_nf3_m8` (`kNf3H2[64]`, `1.003–1.045 ms`, `-6.5%`, exact); 8-row `fv51_lmhead_t3_trellis_m8` (`0.800 ms`, `-11.1%`, exact across `r={5,7,8,9}`).
+- **M4 Max Trellis codebook L1 optimum = exact `128 KB` (`cb128k`, `constant` space):**
+  - Smaller ALU-heavy codebooks lose: `lut4k` (`2.06×`), `cb16k_i8` (`1.80×`), `cb32k` (`1.15×`).
+  - Larger codebooks thrash L1: `cb256k` (`1.61×`), `cb512k` (`2.8×`, `91.5–92.8 ms` V8).
+  - Non-constant placements lose: `device cb128k` on `4r` (`1.36×`), `texture2d`/`texture_buffer` (`3.5×`).
+- **Rejected experiments (measured, do not re-apply):**
+  - Single-wave `any8` (`8r → 4r → 2r → 1r`): `+2.5 ms` slower than `any` despite faster isolated `8r` tiles — Metal allocates the max register count across branches in one PSO, hurting occupancy on `1r/2r/4r` tiles.
+  - `Q4Rot Form<8, 4>` in shared `RelativeAttentionScratch`: boosted `M=1` `4K w1023` by **`-24.1%`**, but grew TG memory `24,208 → 32,400 B` and regressed `V8` `4K` `full` attention by `+0.313 ms` (`2 → 1` TG/core). **M6.5 opportunity:** split `Form<8, 4>` into a standalone `M=1`-only kernel.
+  - Also rejected: `kNf5H2[1024]`, `R51_V2` at `rows=8`, `MPP8`/split-K attention, `attn_*_m8`, `reg8`, `moe mpp v4_m32`.
+
 ## Milestones
 
 - **M1 (`2fd150f`):** Standalone repo, pruned `neutrino.metallib`, parity verifier vs Fermion `0.3.39`, baseline `decode-profile`.
@@ -55,7 +73,8 @@ Orthogonal in-register 128-pt Walsh-Hadamard transform (`H_128`) on clipped `K`,
 - **M3 (`97de642`):** Single-read multi-block `R51_V2` & `swiglu_r51_v2`, fused M=1 router+top-k (`-48` dispatches); rejected `LUT4K`/`TGLUT`/`K128` via A/B.
 - **M3.5 (`8b70b0a`, `7f08576`):** Contiguous sorted-route direct-A MoE `MPP32`, attention `MPP128` (`rows >= 512`), 8-row `lmhead_t1_nf4_m8`, branchless XOR trellis.
 - **M4 (`3273657`):** Compact Hadamard-rotated 4-bit `Q4Rot` paged KV cache (`2.00×` VRAM cut, `4/4` 16K/32K needle recall).
-- **M5:** Native Inkling 318M vision + adaptive visual token budget + isolated OpenAI-compatible HTTP server (`bin/neutrino-serve`, `127.0.0.1:8088`).
+- **M5 (`521138d`):** Native Inkling 318M vision + adaptive visual token budget + isolated OpenAI-compatible HTTP server (`bin/neutrino-serve`, `127.0.0.1:8088`).
+- **M6:** Single-wave LPT V8 MoE (`any`), pairwise NF4/NF3 LUTs, low-reg `lmhead_t2_nf3_m8`, 8-row `lmhead_t3_trellis_m8`, and M4 Max `cb128k` L1 roof characterization (`V8 45.28 ms` / `975` dispatches, CLI DFlash2 `196.9–221.7 tok/s`, live HTTP `int8 149.9 tok/s`).
 
 ## Build & Verification
 
@@ -87,10 +106,10 @@ python3 dev/tests/test_adaptive_vision.py
 ## Benchmarks & Tuning Flags
 
 ```bash
-python3 benchmarks/run_profile.py --out benchmarks/results/m35_fast.json --skip-vision
-python3 benchmarks/parity_vs_fermion.py --out benchmarks/results/m35_parity.json
+python3 benchmarks/run_profile.py --out benchmarks/results/m6_fast.json --skip-vision
+python3 benchmarks/parity_vs_fermion.py --out benchmarks/results/m6_parity.json
 python3 benchmarks/eval_q4rot.py --out benchmarks/results/m4_kv.json
-python3 benchmarks/e2e_server_test.py --out benchmarks/results/m5_e2e.json
+python3 benchmarks/e2e_server_test.py --out benchmarks/results/m6_e2e.json
 ```
 
-Useful env toggles in `runtime/ops/Fv51.cpp`: `NEUTRINO_FV51_MPP` (`0|1`), `NEUTRINO_FV51_MPP128` (`0|1`), `NEUTRINO_FV51_MOE_DIRECT` (`0|1`), `NEUTRINO_FV51_LMHEAD_M8` (`0|1`, tier-1 NF4 8-row batch). Opt-in non-winners kept default-off for experimentation: `NEUTRINO_FV51_PF8`, `NEUTRINO_FV51_DN_FUSE` (`0|256|512`), `NEUTRINO_FV51_MSG_WIDE` (`0|1|2`), `NEUTRINO_FV51_LMHEAD_T2_M8`.
+Useful env toggles in `runtime/ops/Fv51.cpp`: `NEUTRINO_FV51_MOE_V8_MODE` (`any|legacy`, default `any`), `NEUTRINO_FV51_MPP` (`0|1`), `NEUTRINO_FV51_MPP128` (`0|1`), `NEUTRINO_FV51_ATTN_MPP_MINR` (default `17`), `NEUTRINO_FV51_MOE_DIRECT` (`0|1`), `NEUTRINO_FV51_LMHEAD_M8` (`0|1`, default `1`), `NEUTRINO_FV51_LMHEAD_T2_M8` (`0|1`, default `1`), `NEUTRINO_FV51_LMHEAD_T3_M8` (`0|1`, default `1`). Opt-in non-winners kept default-off for experimentation: `NEUTRINO_FV51_PF8`, `NEUTRINO_FV51_DN_FUSE` (`0|256|512`), `NEUTRINO_FV51_MSG_WIDE` (`0|1|2`).

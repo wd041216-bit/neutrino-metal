@@ -148,15 +148,10 @@ __attribute__((always_inline)) inline void trellis_acc4_1r(thread Acc4 &acc0, th
   ushort4 h0;
   ushort4 i0 = trellis_hash4(s0, h0);
   half4 w0 = cb128k[i0.x], w1 = cb128k[i0.y], w2 = cb128k[i0.z], w3 = cb128k[i0.w];
-  half4 x0 = x_chunk[x_base + 0u], x1 = x_chunk[x_base + 1u], x2 = x_chunk[x_base + 2u], x3 = x_chunk[x_base + 3u];
-  if (h0.x & 0x1000u) x0.z = -x0.z;
-  if (h0.x & 0x2000u) x0.w = -x0.w;
-  if (h0.y & 0x1000u) x1.z = -x1.z;
-  if (h0.y & 0x2000u) x1.w = -x1.w;
-  if (h0.z & 0x1000u) x2.z = -x2.z;
-  if (h0.z & 0x2000u) x2.w = -x2.w;
-  if (h0.w & 0x1000u) x3.z = -x3.z;
-  if (h0.w & 0x2000u) x3.w = -x3.w;
+  half4 x0 = as_type<half4>(as_type<ushort4>(x_chunk[x_base + 0u]) ^ ushort4(0u, 0u, (h0.x & 0x1000u) << 3, (h0.x & 0x2000u) << 2));
+  half4 x1 = as_type<half4>(as_type<ushort4>(x_chunk[x_base + 1u]) ^ ushort4(0u, 0u, (h0.y & 0x1000u) << 3, (h0.y & 0x2000u) << 2));
+  half4 x2 = as_type<half4>(as_type<ushort4>(x_chunk[x_base + 2u]) ^ ushort4(0u, 0u, (h0.z & 0x1000u) << 3, (h0.z & 0x2000u) << 2));
+  half4 x3 = as_type<half4>(as_type<ushort4>(x_chunk[x_base + 3u]) ^ ushort4(0u, 0u, (h0.w & 0x1000u) << 3, (h0.w & 0x2000u) << 2));
   acc0 = fma(Acc4(w0), Acc4(x0), acc0);
   acc1 = fma(Acc4(w1), Acc4(x1), acc1);
   acc0 = fma(Acc4(w2), Acc4(x2), acc0);
@@ -184,15 +179,10 @@ __attribute__((always_inline)) inline void trellis_acc4_2r(thread Acc4 &a0, thre
                                                            XPtr xr0, XPtr xr1, CbPtr cb128k, uint x_off) {
   ushort4 h0;
   ushort4 i0 = trellis_hash4(s0, h0);
-  half4 w0 = cb128k[i0.x], w1 = cb128k[i0.y], w2 = cb128k[i0.z], w3 = cb128k[i0.w];
-  if (h0.x & 0x1000u) w0.z = -w0.z;
-  if (h0.x & 0x2000u) w0.w = -w0.w;
-  if (h0.y & 0x1000u) w1.z = -w1.z;
-  if (h0.y & 0x2000u) w1.w = -w1.w;
-  if (h0.z & 0x1000u) w2.z = -w2.z;
-  if (h0.z & 0x2000u) w2.w = -w2.w;
-  if (h0.w & 0x1000u) w3.z = -w3.z;
-  if (h0.w & 0x2000u) w3.w = -w3.w;
+  half4 w0 = as_type<half4>(as_type<ushort4>(cb128k[i0.x]) ^ ushort4(0u, 0u, (h0.x & 0x1000u) << 3, (h0.x & 0x2000u) << 2));
+  half4 w1 = as_type<half4>(as_type<ushort4>(cb128k[i0.y]) ^ ushort4(0u, 0u, (h0.y & 0x1000u) << 3, (h0.y & 0x2000u) << 2));
+  half4 w2 = as_type<half4>(as_type<ushort4>(cb128k[i0.z]) ^ ushort4(0u, 0u, (h0.z & 0x1000u) << 3, (h0.z & 0x2000u) << 2));
+  half4 w3 = as_type<half4>(as_type<ushort4>(cb128k[i0.w]) ^ ushort4(0u, 0u, (h0.w & 0x1000u) << 3, (h0.w & 0x2000u) << 2));
   Acc4 fw0 = Acc4(w0), fw1 = Acc4(w1), fw2 = Acc4(w2), fw3 = Acc4(w3);
   a0 = fma(fw0, Acc4(xr0[x_off + 0u]), a0);
   a0 = fma(fw1, Acc4(xr0[x_off + 1u]), a0);
@@ -428,6 +418,39 @@ __attribute__((always_inline)) inline void run_mpp_direct_a_32(const device half
     if (!acc1.is_valid_element(e)) continue;
     auto idx = acc1.get_multidimensional_index(e);
     epilogue_fn(16u + uint(idx[1]), uint(idx[0]), float(acc1[e]));
+  }
+}
+
+template <uint InCols, ushort FragM, typename StepFn, typename EpilogueFn>
+__attribute__((always_inline)) inline void run_mpp_direct_a_small(const device half *x_base,
+                                                                  threadgroup half *b_own,
+                                                                  StepFn step_fn,
+                                                                  EpilogueFn epilogue_fn) {
+  constexpr auto desc = matmul2d_descriptor(
+      FragM, 32, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  device half *rows0 = const_cast<device half *>(x_base);
+  auto a0 = tensor(rows0, dextents<int, 2>{int(InCols), FragM}, array<int, 2>{1, int(InCols)});
+  tensor<threadgroup half, dextents<int, 2>, tensor_inline> b_t(
+      b_own, dextents<int, 2>{64, 32}, array<int, 2>{1, 64});
+  auto b_s = b_t.template slice<64, 32>(0, 0);
+  auto a0_0 = a0.template slice<64, FragM>(0, 0);
+  auto acc = op.template get_destination_cooperative_tensor<decltype(a0_0), decltype(b_s), float>();
+#pragma unroll
+  for (ushort e = 0; e < acc.get_capacity(); ++e) acc[e] = 0.0f;
+
+  step_fn([&](uint k_off) __attribute__((always_inline)) {
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    auto s0 = a0.template slice<64, FragM>(int(k_off), 0);
+    op.run(s0, b_s, acc);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+  });
+
+#pragma unroll
+  for (ushort e = 0; e < acc.get_capacity(); ++e) {
+    if (!acc.is_valid_element(e)) continue;
+    auto idx = acc.get_multidimensional_index(e);
+    epilogue_fn(uint(idx[1]), uint(idx[0]), float(acc[e]));
   }
 }
 
@@ -1517,39 +1540,6 @@ __attribute__((always_inline)) inline void fv51_moe_group_tiles_v4_impl(
   }
   if (rem32 == 1u || rem32 == 3u) {
     moe_tiles[kOff1 + base1] = uint4(tid, cur, 0u, 0u);
-  }
-}
-
-template <uint InCols, ushort FragM, typename StepFn, typename EpilogueFn>
-__attribute__((always_inline)) inline void run_mpp_direct_a_small(const device half *x_base,
-                                                                  threadgroup half *b_own,
-                                                                  StepFn step_fn,
-                                                                  EpilogueFn epilogue_fn) {
-  constexpr auto desc = matmul2d_descriptor(
-      FragM, 32, 64, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-  matmul2d<desc, execution_simdgroup> op;
-  device half *rows0 = const_cast<device half *>(x_base);
-  auto a0 = tensor(rows0, dextents<int, 2>{int(InCols), FragM}, array<int, 2>{1, int(InCols)});
-  tensor<threadgroup half, dextents<int, 2>, tensor_inline> b_t(
-      b_own, dextents<int, 2>{64, 32}, array<int, 2>{1, 64});
-  auto b_s = b_t.template slice<64, 32>(0, 0);
-  auto a0_0 = a0.template slice<64, FragM>(0, 0);
-  auto acc = op.template get_destination_cooperative_tensor<decltype(a0_0), decltype(b_s), float>();
-#pragma unroll
-  for (ushort e = 0; e < acc.get_capacity(); ++e) acc[e] = 0.0f;
-
-  step_fn([&](uint k_off) __attribute__((always_inline)) {
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    auto s0 = a0.template slice<64, FragM>(int(k_off), 0);
-    op.run(s0, b_s, acc);
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-  });
-
-#pragma unroll
-  for (ushort e = 0; e < acc.get_capacity(); ++e) {
-    if (!acc.is_valid_element(e)) continue;
-    auto idx = acc.get_multidimensional_index(e);
-    epilogue_fn(uint(idx[1]), uint(idx[0]), float(acc[e]));
   }
 }
 

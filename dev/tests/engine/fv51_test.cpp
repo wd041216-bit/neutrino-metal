@@ -2228,6 +2228,203 @@ void testModelDescriptorFv51() {
   std::filesystem::remove_all(tmpDir);
 }
 
+void testMoeV8Any(metal::MetalBackend &backend) {
+  std::mt19937 rng(8088);
+  std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
+  constexpr uint32_t kRows = 8u, kRoutes = kRows * 8u;
+
+  std::vector<float> scores(kRows * 128u, -5.0f), bias(128u, 0.0f);
+  uint32_t nextUnique = 8u;
+  for (uint32_t r = 0; r < kRows; ++r) {
+    uint32_t placed = 0u;
+    for (uint32_t e = 0; e < 8u; ++e) {
+      if (r < (8u - e)) { scores[r * 128u + e] = 10.0f - 0.1f * e; ++placed; }
+    }
+    while (placed < 8u) { scores[r * 128u + nextUnique] = 5.0f - 0.05f * placed; ++nextUnique; ++placed; }
+  }
+  for (uint32_t e = 0; e < 128u; ++e) bias[e] = 0.001f * (e & 7u);
+
+  std::vector<__fp16> cb(16384u * 4u);
+  for (auto &v : cb) v = static_cast<__fp16>(dist(rng));
+  std::vector<uint32_t> meta(128u * 4u, 0u);
+  std::vector<uint8_t> guPay, dnPay;
+  for (uint32_t e = 0; e < nextUnique; ++e) {
+    const uint32_t rGu = 4u + (e % 5u), rDn = 4u + ((e + 2u) % 5u);
+    const uint32_t guOff = static_cast<uint32_t>(guPay.size()), dnOff = static_cast<uint32_t>(dnPay.size());
+    meta[e * 4u + 0u] = rGu; meta[e * 4u + 1u] = rDn; meta[e * 4u + 2u] = guOff; meta[e * 4u + 3u] = dnOff;
+    guPay.resize(guOff + size_t{72} * 4u * rGu * 576u);
+    dnPay.resize(dnOff + size_t{72} * 2u * rDn * 576u);
+    for (size_t i = guOff; i < guPay.size(); ++i) guPay[i] = static_cast<uint8_t>(rng() & 0xFF);
+    for (size_t i = dnOff; i < dnPay.size(); ++i) dnPay[i] = static_cast<uint8_t>(rng() & 0xFF);
+  }
+  std::vector<__fp16> guAl(128u * 2304u, static_cast<__fp16>(0.08f));
+  std::vector<__fp16> dnAl(128u * 2304u, static_cast<__fp16>(0.08f));
+  std::vector<__fp16> xRot(kRows * 2304u), dnRot(kRoutes * 1152u);
+  for (auto &v : xRot) v = static_cast<__fp16>(dist(rng) * 2.0f);
+  for (size_t i = 0; i < dnRot.size(); ++i) dnRot[i] = static_cast<__fp16>(dist(rng) * ((i % 13u == 0u) ? 40.0f : 3.0f));
+
+  auto scoresB = upload(backend, scores, "v8_sc"), biasB = upload(backend, bias, "v8_bias");
+  auto cbB = upload(backend, cb, "v8_cb"), metaB = upload(backend, meta, "v8_meta");
+  auto guPayB = upload(backend, guPay, "v8_guP"), dnPayB = upload(backend, dnPay, "v8_dnP");
+  auto guAlB = upload(backend, guAl, "v8_guA"), dnAlB = upload(backend, dnAl, "v8_dnA");
+  auto xRotB = upload(backend, xRot, "v8_xR"), dnRotB = upload(backend, dnRot, "v8_dnR");
+
+  auto selR = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8_selR");
+  auto rwR = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8_rwR");
+  auto rrR = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8_rrR");
+  auto tilesR = backend.allocateBuffer((4ull + kRoutes * 4ull) * 16ull, metal::BufferStorage::Shared, "v8_tR");
+  auto guR = backend.allocateBuffer(kRoutes * 2304u * 4u, metal::BufferStorage::Shared, "v8_guR");
+  auto dnR = backend.allocateBuffer(kRoutes * 2304u * 2u, metal::BufferStorage::Shared, "v8_dnR");
+
+  Fv51MoeParams gp{.rows = kRows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 2304u};
+  Fv51MoeParams dp{.rows = kRows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
+  {
+    metal::CommandGraph gr;
+    const metal::IndirectGrid g1{tilesR, 0}, g2{tilesR, 16};
+    gr.add("fv51_moe_topk_route", {scoresB, biasB, selR, rwR, rrR}, gp, {kRows, 1, 1}, {128, 1, 1});
+    gr.add("fv51_moe_group_tiles", {selR, tilesR}, gp, {1, 1, 1}, {128, 1, 1});
+    gr.add("fv51_moe_gu_1r", {guPayB, guAlB, metaB, tilesR, xRotB, cbB, guR}, gp, {72, kRoutes, 1}, g1, {128, 1, 1});
+    gr.add("fv51_moe_gu_2r", {guPayB, guAlB, metaB, tilesR, xRotB, cbB, guR}, gp, {72, kRoutes / 2u, 1}, g2, {128, 1, 1});
+    gr.add("fv51_moe_dn_1r", {dnPayB, dnAlB, metaB, tilesR, rrR, dnRotB, cbB, dnR}, dp, {72, kRoutes, 1}, g1, {64, 1, 1});
+    gr.add("fv51_moe_dn_2r", {dnPayB, dnAlB, metaB, tilesR, rrR, dnRotB, cbB, dnR}, dp, {72, kRoutes / 2u, 1}, g2, {64, 1, 1});
+    runGraph(backend, gr);
+  }
+
+  {
+    auto selG = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8a_selG");
+    auto rwG = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8a_rwG");
+    auto rrG = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8a_rrG");
+    auto tilesG = backend.allocateBuffer((4ull + kRoutes * 4ull) * 16ull, metal::BufferStorage::Shared, "v8a_tG");
+    auto sortedG = backend.allocateBuffer(kRoutes * 4u, metal::BufferStorage::Shared, "v8a_srtG");
+    auto guG = backend.allocateBuffer(kRoutes * 2304u * 4u, metal::BufferStorage::Shared, "v8a_guG");
+    auto dnG = backend.allocateBuffer(kRoutes * 2304u * 2u, metal::BufferStorage::Shared, "v8a_dnG");
+    std::memset(guG.contents(), 0x7F, guG.sizeBytes());
+    std::memset(dnG.contents(), 0xFF, dnG.sizeBytes());
+
+    metal::CommandGraph ga;
+    const metal::IndirectGrid gAny{tilesG, 0};
+    ga.add("fv51_moe_topk_group_v8_any", {scoresB, biasB, selG, rwG, rrG, tilesG, sortedG}, gp, {1, 1, 1}, {128, 1, 1});
+    ga.add("fv51_moe_gu_any", {guPayB, guAlB, metaB, tilesG, sortedG, xRotB, cbB, guG}, gp, {72, kRoutes, 1}, gAny, {128, 1, 1});
+    ga.add("fv51_moe_dn_any", {dnPayB, dnAlB, metaB, tilesG, sortedG, rrG, dnRotB, cbB, dnG}, dp, {72, kRoutes, 1}, gAny, {64, 1, 1});
+    runGraph(backend, ga);
+
+    if (std::memcmp(selG.contents(), selR.contents(), kRoutes * 4u) != 0)
+      throw std::runtime_error("fv51_moe_topk_group_v8_any selected mismatch");
+    if (std::memcmp(rrG.contents(), rrR.contents(), kRoutes * 4u) != 0)
+      throw std::runtime_error("fv51_moe_topk_group_v8_any route_rows mismatch");
+    const auto *tp = static_cast<const uint32_t *>(tilesG.contents());
+    const uint32_t nTiles = tp[1];
+    uint32_t prevBucket = 3u;
+    for (uint32_t i = 0; i < nTiles; ++i) {
+      const uint32_t lv = tp[(1u + i) * 4u + 2u];
+      if (lv < 1u || lv > 4u) throw std::runtime_error("fv51_moe_topk_group_v8_any invalid tile live");
+      const uint32_t bucket = (lv >= 3u) ? 3u : lv;
+      if (bucket > prevBucket) throw std::runtime_error("fv51_moe_topk_group_v8_any violated LPT order");
+      prevBucket = bucket;
+    }
+    const auto *wr = static_cast<const float *>(rwR.contents()), *wg = static_cast<const float *>(rwG.contents());
+    requireClose(std::vector<float>(wg, wg + kRoutes), std::vector<float>(wr, wr + kRoutes), 1e-6f,
+                 "fv51_moe_topk_group_v8_any weights");
+    const size_t n = kRoutes * 2304u;
+    const auto *pgr = static_cast<const float *>(guR.contents()), *pgg = static_cast<const float *>(guG.contents());
+    requireClose(std::vector<float>(pgg, pgg + n), std::vector<float>(pgr, pgr + n), 2e-3f,
+                 "fv51_moe_gu_any vs 1r+2r");
+    const auto *pdr = static_cast<const uint16_t *>(dnR.contents()), *pdg = static_cast<const uint16_t *>(dnG.contents());
+    std::vector<float> vr(n), vg(n);
+    for (size_t i = 0; i < n; ++i) { vr[i] = bfloat16ToFloat(pdr[i]); vg[i] = bfloat16ToFloat(pdg[i]); }
+    requireCloseRel(vg, vr, 1e-2f, 1e-2f, "fv51_moe_dn_any vs 1r+2r (saturated)");
+  }
+
+  // Explicit FP64-checked saturated overflow test on fv51_moe_dn_any (1200h x 3.5h, counts={4,3,2,1}).
+  {
+    const uint32_t sRows = 4u, sRoutes = 32u;
+    std::vector<float> sScores(sRows * 128u, -5.0f), sBias(128u, 0.0f);
+    uint32_t nu = 4u;
+    for (uint32_t r = 0; r < sRows; ++r) {
+      uint32_t pl = 0u;
+      for (uint32_t e = 0; e < 4u; ++e) {
+        if (r < (4u - e)) { sScores[r * 128u + e] = 10.0f - 0.1f * e; ++pl; }
+      }
+      while (pl < 8u) { sScores[r * 128u + nu] = 5.0f - 0.05f * pl; ++nu; ++pl; }
+    }
+    std::vector<__fp16> sCb(16384u * 4u, static_cast<__fp16>(3.5f));
+    std::vector<__fp16> sAl(128u * 2304u, static_cast<__fp16>(0.05f));
+    std::vector<__fp16> sRot(sRoutes * 1152u, static_cast<__fp16>(1200.0f));
+    std::vector<uint32_t> sMeta(128u * 4u, 0u);
+    const size_t eBytes = size_t{72} * 2u * 4u * 576u;
+    std::vector<uint8_t> sPay(size_t{nu} * eBytes);
+    for (uint32_t e = 0; e < nu; ++e) { sMeta[e * 4u] = sMeta[e * 4u + 1u] = 4u; sMeta[e * 4u + 3u] = uint32_t(e * eBytes); }
+    for (auto &b : sPay) b = static_cast<uint8_t>(rng() & 0xFF);
+    auto sScB = upload(backend, sScores, "sa_sc"), sBiB = upload(backend, sBias, "sa_bi");
+    auto sCbB = upload(backend, sCb, "sa_cb"), sAlB = upload(backend, sAl, "sa_al"), sRotB = upload(backend, sRot, "sa_rot");
+    auto sMetaB = upload(backend, sMeta, "sa_m"), sPayB = upload(backend, sPay, "sa_p");
+    auto sSelB = backend.allocateBuffer(sRoutes * 4u, metal::BufferStorage::Shared, "sa_sel");
+    auto sRwB = backend.allocateBuffer(sRoutes * 4u, metal::BufferStorage::Shared, "sa_rw");
+    auto sRrB = backend.allocateBuffer(sRoutes * 4u, metal::BufferStorage::Shared, "sa_rr");
+    auto sTilesB = backend.allocateBuffer((4ull + sRoutes * 4ull) * 16ull, metal::BufferStorage::Shared, "sa_t");
+    auto sSortB = backend.allocateBuffer(sRoutes * 4u, metal::BufferStorage::Shared, "sa_s");
+    auto sOutB = backend.allocateBuffer(size_t{sRoutes} * 2304u * 2u, metal::BufferStorage::Shared, "sa_o");
+    Fv51MoeParams sdp{.rows = sRows, .routes_per_row = 8u, .out_cols = 2304u, .in_cols = 1152u};
+    const metal::IndirectGrid gAny{sTilesB, 0};
+    metal::CommandGraph gs;
+    gs.add("fv51_moe_topk_group_v8_any", {sScB, sBiB, sSelB, sRwB, sRrB, sTilesB, sSortB}, sdp, {1, 1, 1}, {128, 1, 1});
+    gs.add("fv51_moe_dn_any", {sPayB, sAlB, sMetaB, sTilesB, sSortB, sRrB, sRotB, sCbB, sOutB}, sdp, {72, sRoutes, 1}, gAny, {64, 1, 1});
+    runGraph(backend, gs);
+    const auto *selP = static_cast<const uint32_t *>(sSelB.contents());
+    const auto *gotP = static_cast<const uint16_t *>(sOutB.contents());
+    std::vector<float> cpuDn, gpuDn;
+    for (uint32_t rt : {0u, 1u, 2u, 3u, 4u, 8u, 16u, 24u}) {
+      const uint32_t e = selP[rt];
+      const uint8_t *ePay = sPay.data() + sMeta[e * 4u + 3u];
+      for (uint32_t rb : {0u, 35u, 71u}) {
+        for (uint32_t lane = 0; lane < 32u; ++lane) {
+          const uint32_t col = rb * 32u + lane;
+          double sum = 0.0;
+          for (uint32_t sg = 0; sg < 2u; ++sg)
+            sum += trellisChunkR4DotCpu(ePay + (size_t{rb} * 2u + sg) * 4u * 576u, lane, sRot.data() + size_t{rt} * 1152u + sg * 576u, sCb.data());
+          cpuDn.push_back(static_cast<float>(sum * static_cast<double>(sAl[e * 2304u + col]) * kTrellisScale));
+          gpuDn.push_back(bfloat16ToFloat(gotP[size_t{rt} * 2304u + col]));
+        }
+      }
+    }
+    requireCloseRel(gpuDn, cpuDn, 1e-1f, 1e-2f, "fv51_moe_dn_any saturated CPU ref (live=1..4)");
+  }
+}
+
+void testLmHeadT3M8(metal::MetalBackend &backend) {
+  std::mt19937 rng(994422);
+  std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
+  const uint32_t tierRows = 64u, stride = 128u;
+  std::vector<uint8_t> t3P((tierRows / 32u) * 4u * 4608u);
+  std::vector<__fp16> t3A(tierRows, static_cast<__fp16>(0.05f));
+  std::vector<__fp16> cb(16384u * 4u);
+  std::vector<uint32_t> perm(tierRows);
+  for (auto &b : t3P) b = static_cast<uint8_t>(rng() & 0xFF);
+  for (auto &v : cb) v = static_cast<__fp16>(dist(rng));
+  for (uint32_t i = 0; i < tierRows; ++i) perm[i] = i * 2u;
+  auto t3PB = upload(backend, t3P, "t3m8_P"), t3AB = upload(backend, t3A, "t3m8_A");
+  auto cbB = upload(backend, cb, "t3m8_cb"), permB = upload(backend, perm, "t3m8_perm");
+
+  for (const uint32_t rows : {5u, 7u, 8u, 9u}) {
+    std::vector<__fp16> xr(size_t{rows} * 2304u);
+    for (auto &v : xr) v = static_cast<__fp16>(dist(rng) * 2.0f);
+    auto xrB = upload(backend, xr, "t3m8_xr");
+    auto l3R = backend.allocateBuffer(size_t{rows} * stride * 4u, metal::BufferStorage::Shared, "t3m8_R");
+    auto l3G = backend.allocateBuffer(size_t{rows} * stride * 4u, metal::BufferStorage::Shared, "t3m8_G");
+    std::memset(l3R.contents(), 0, l3R.sizeBytes());
+    std::memset(l3G.contents(), 0, l3G.sizeBytes());
+    Fv51LmHeadParams hp{.rows = rows, .tier_rows = tierRows, .perm_offset = 0u, .vocab_stride = stride, .vocab_tokens = stride, ._pad = 0u};
+    metal::CommandGraph gl;
+    gl.add("fv51_lmhead_t3_trellis_m", {t3PB, t3AB, xrB, cbB, permB, l3R}, hp, {tierRows / 32u, (rows + 3u) / 4u, 1u}, {128, 1, 1});
+    gl.add("fv51_lmhead_t3_trellis_m8", {t3PB, t3AB, xrB, cbB, permB, l3G}, hp, {tierRows / 32u, (rows + 7u) / 8u, 1u}, {128, 1, 1});
+    runGraph(backend, gl);
+    const size_t nL = size_t{rows} * stride;
+    const auto *pa = static_cast<const float *>(l3G.contents()), *pb = static_cast<const float *>(l3R.contents());
+    requireClose(std::vector<float>(pa, pa + nL), std::vector<float>(pb, pb + nL), 1e-5f,
+                 ("fv51_lmhead_t3_trellis_m8 (r=" + std::to_string(rows) + ")").c_str());
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -2253,6 +2450,8 @@ int main(int argc, char **argv) {
   testNf4AndNf5Mpp128(backend);
   testMoeMppV3AllRatesAndSizes(backend);
   testWave2Kernels(backend);
+  testMoeV8Any(backend);
+  testLmHeadT3M8(backend);
   testModelDescriptorFv51();
   std::printf("ALL FV51 TESTS PASSED!\n");
   return 0;
