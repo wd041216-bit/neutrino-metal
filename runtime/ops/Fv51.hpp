@@ -89,7 +89,8 @@ struct Fv51Scratch final {
   metal::MetalBuffer eoraT;    // float[maxRows * 32]
   metal::MetalBuffer moeGu;    // float[maxRows * 8 * 2304]
   metal::MetalBuffer moeDnRot; // half[maxRows * 8 * 1152]
-  metal::MetalBuffer moeTiles; // uint4[2 + maxRows * 8 * 2]
+  metal::MetalBuffer moeTiles;        // uint4[3 + maxRows * 8 * 3]
+  metal::MetalBuffer moeSortedRoutes; // uint32_t[maxRows * 8]
   uint32_t maxRows = 0;
 
   [[nodiscard]] static uint64_t requiredBytes(uint32_t maxRows) noexcept;

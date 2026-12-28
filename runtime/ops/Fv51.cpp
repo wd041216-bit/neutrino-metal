@@ -3,6 +3,9 @@
 #include "metal/abi/Fv51.h"
 #include "metal/abi/MessageGate.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -14,6 +17,15 @@ constexpr uint32_t kAttnWidth = 3072;
 constexpr uint32_t kIntermediate = 1152;
 constexpr uint32_t kRoutesPerToken = 8;
 constexpr uint32_t kEoraRank = 32;
+
+bool useFv51Mpp() noexcept {
+  static const bool enabled = []() noexcept {
+    const char *env = std::getenv("NEUTRINO_FV51_MPP");
+    if (!env) return true;
+    return std::strcmp(env, "0") != 0;
+  }();
+  return enabled;
+}
 
 void addR51Rotate2304(metal::CommandGraph &graph, const metal::MetalBuffer &x, const metal::MetalBuffer &sg,
                       const metal::MetalBuffer &q9, const metal::MetalBuffer &xRot, uint32_t rows) {
@@ -39,7 +51,8 @@ uint64_t Fv51Scratch::requiredBytes(uint32_t maxRows) noexcept {
   return pageAlign(r * 3u * kAttnWidth * sizeof(uint16_t)) + pageAlign(r * kEoraRank * sizeof(float)) +
          pageAlign(r * kRoutesPerToken * kHidden * sizeof(float)) +
          pageAlign(r * kRoutesPerToken * kIntermediate * sizeof(uint16_t)) +
-         pageAlign((2ull + r * kRoutesPerToken * 2ull) * 4ull * sizeof(uint32_t));
+         pageAlign((3ull + r * kRoutesPerToken * 3ull) * 4ull * sizeof(uint32_t)) +
+         pageAlign(r * kRoutesPerToken * sizeof(uint32_t));
 }
 
 Fv51Scratch Fv51Scratch::allocate(metal::MetalBackend &backend, uint32_t maxRows) {
@@ -53,8 +66,10 @@ Fv51Scratch Fv51Scratch::allocate(metal::MetalBackend &backend, uint32_t maxRows
                                    "fv51.moe_gu");
   s.moeDnRot = backend.allocateBuffer(r * kRoutesPerToken * kIntermediate * sizeof(uint16_t),
                                       metal::BufferStorage::Private, "fv51.moe_dn_rot");
-  s.moeTiles = backend.allocateBuffer((2ull + r * kRoutesPerToken * 2ull) * 4ull * sizeof(uint32_t),
+  s.moeTiles = backend.allocateBuffer((3ull + r * kRoutesPerToken * 3ull) * 4ull * sizeof(uint32_t),
                                       metal::BufferStorage::Private, "fv51.moe_tiles");
+  s.moeSortedRoutes = backend.allocateBuffer(r * kRoutesPerToken * sizeof(uint32_t),
+                                             metal::BufferStorage::Private, "fv51.moe_sorted_routes");
   return s;
 }
 
@@ -70,13 +85,14 @@ Fv51Scratch Fv51Scratch::allocateHeadOnly(metal::MetalBackend &backend, uint32_t
 uint64_t Fv51Scratch::allocatedBytes() const noexcept {
   return (xRot ? xRot.allocatedBytes() : 0) + (eoraT ? eoraT.allocatedBytes() : 0) +
          (moeGu ? moeGu.allocatedBytes() : 0) + (moeDnRot ? moeDnRot.allocatedBytes() : 0) +
-         (moeTiles ? moeTiles.allocatedBytes() : 0);
+         (moeTiles ? moeTiles.allocatedBytes() : 0) +
+         (moeSortedRoutes ? moeSortedRoutes.allocatedBytes() : 0);
 }
 
 std::vector<metal::MetalBuffer> Fv51Scratch::buffers() const {
   if (!maxRows) return {};
   std::vector<metal::MetalBuffer> out;
-  for (const metal::MetalBuffer &buf : {xRot, eoraT, moeGu, moeDnRot, moeTiles}) {
+  for (const metal::MetalBuffer &buf : {xRot, eoraT, moeGu, moeDnRot, moeTiles, moeSortedRoutes}) {
     if (buf) out.push_back(buf);
   }
   return out;
@@ -130,18 +146,34 @@ void Fv51::addAttentionQkv(metal::CommandGraph &graph, const Fv51LayerWeights &l
                              .k_bits = kSlot,
                              .v_bits = vSlot};
   const metal::MetalBuffer &qEoraABuf = hasEora ? layer.qEoraA : scratch.eoraT;
-  const uint32_t rowBatches = (rows + 3u) / 4u;
-  graph.add(rows == 1 ? "fv51_attn_qkv_nf4" : "fv51_attn_qkv_nf4_m",
-            {layer.qPay, layer.qSc, layer.ogPay, layer.ogSc, layer.relPay, layer.relSc, layer.kPay, layer.kSc,
-             layer.vPay, layer.vSc, qEoraABuf, scratch.eoraT, scratch.xRot, fullPacked, keys, values},
-            qp, {nf4Tgs, rows == 1 ? 1u : rowBatches, 1}, {96, 1, 1});
+  const bool useMpp = rows >= 17u && useFv51Mpp();
+  if (useMpp) {
+    const uint32_t rowTiles = (rows + 31u) / 32u;
+    graph.add("fv51_attn_qkv_nf4_mpp",
+              {layer.qPay, layer.qSc, layer.ogPay, layer.ogSc, layer.relPay, layer.relSc, layer.kPay, layer.kSc,
+               layer.vPay, layer.vSc, qEoraABuf, scratch.eoraT, scratch.xRot, fullPacked, keys, values},
+              qp, {nf4Tgs / 4u, rowTiles, 1}, {128, 1, 1});
+  } else {
+    const uint32_t rowBatches = (rows + 3u) / 4u;
+    graph.add(rows == 1 ? "fv51_attn_qkv_nf4" : "fv51_attn_qkv_nf4_m",
+              {layer.qPay, layer.qSc, layer.ogPay, layer.ogSc, layer.relPay, layer.relSc, layer.kPay, layer.kSc,
+               layer.vPay, layer.vSc, qEoraABuf, scratch.eoraT, scratch.xRot, fullPacked, keys, values},
+              qp, {nf4Tgs, rows == 1 ? 1u : rowBatches, 1}, {96, 1, 1});
+  }
 
   // 3. Optional single pure-NF5 dispatch for K and/or V when 5-bit.
   const uint32_t nf5Tgs = (!kNf4 ? 32u : 0u) + (!vNf4 ? 32u : 0u);
   if (nf5Tgs) {
-    graph.add(rows == 1 ? "fv51_attn_kv_nf5" : "fv51_attn_kv_nf5_m",
-              {layer.kPay, layer.kSc, layer.vPay, layer.vSc, scratch.xRot, keys, values}, qp,
-              {nf5Tgs, rows == 1 ? 1u : rowBatches, 1}, {192, 1, 1});
+    if (useMpp) {
+      graph.add("fv51_attn_kv_nf5_mpp",
+                {layer.kPay, layer.kSc, layer.vPay, layer.vSc, scratch.xRot, keys, values}, qp,
+                {nf5Tgs / 4u, (rows + 31u) / 32u, 1}, {128, 1, 1});
+    } else {
+      const uint32_t rowBatches = (rows + 3u) / 4u;
+      graph.add(rows == 1 ? "fv51_attn_kv_nf5" : "fv51_attn_kv_nf5_m",
+                {layer.kPay, layer.kSc, layer.vPay, layer.vSc, scratch.xRot, keys, values}, qp,
+                {nf5Tgs, rows == 1 ? 1u : rowBatches, 1}, {192, 1, 1});
+    }
   }
 }
 
@@ -159,10 +191,16 @@ void Fv51::addAttentionOutput(metal::CommandGraph &graph, const Fv51LayerWeights
                                 .out_offset = 0,
                                 .has_eora = hasEora ? 1u : 0u};
   const metal::MetalBuffer &aBuf = hasEora ? layer.oEoraA : scratch.eoraT;
-  const uint32_t rowBatches = (rows + 3u) / 4u;
-  graph.add(rows == 1 ? "fv51_nf4_g128_o" : "fv51_nf4_g128_o_m",
-            {layer.oPay, layer.oSc, scratch.xRot, attnOutput, aBuf, scratch.eoraT}, params,
-            {kHidden / 32u, rows == 1 ? 1u : rowBatches, 1}, {256, 1, 1});
+  if (rows >= 17u && useFv51Mpp()) {
+    graph.add("fv51_nf4_g128_o_mpp",
+              {layer.oPay, layer.oSc, scratch.xRot, attnOutput, aBuf, scratch.eoraT}, params,
+              {18u, (rows + 31u) / 32u, 1}, {128, 1, 1});
+  } else {
+    const uint32_t rowBatches = (rows + 3u) / 4u;
+    graph.add(rows == 1 ? "fv51_nf4_g128_o" : "fv51_nf4_g128_o_m",
+              {layer.oPay, layer.oSc, scratch.xRot, attnOutput, aBuf, scratch.eoraT}, params,
+              {kHidden / 32u, rows == 1 ? 1u : rowBatches, 1}, {256, 1, 1});
+  }
 }
 
 void Fv51::addMoeRouting(metal::CommandGraph &graph, const Fv51LayerWeights &layer, const MoeBuffers &buffers,
@@ -180,7 +218,13 @@ void Fv51::addMoeRouting(metal::CommandGraph &graph, const Fv51LayerWeights &lay
              buffers.scratch.routingWeights, buffers.scratch.routeRows},
             tp, {rows, 1, 1}, {128, 1, 1});
   if (rows > 1) {
-    graph.add("fv51_moe_group_tiles", {buffers.scratch.selectedExperts, scratch.moeTiles}, tp, {1, 1, 1}, {128, 1, 1});
+    if (rows >= 17u && useFv51Mpp()) {
+      graph.add("fv51_moe_group_tiles_v2",
+                {buffers.scratch.selectedExperts, scratch.moeTiles, scratch.moeSortedRoutes}, tp, {1, 1, 1},
+                {128, 1, 1});
+    } else {
+      graph.add("fv51_moe_group_tiles", {buffers.scratch.selectedExperts, scratch.moeTiles}, tp, {1, 1, 1}, {128, 1, 1});
+    }
   }
 }
 
@@ -189,6 +233,7 @@ void Fv51::addMoeExperts(metal::CommandGraph &graph, const Fv51InklingWeights &w
   if (!rows) return;
   if (rows > scratch.maxRows) throw std::invalid_argument("Fv51 MoE rows exceed scratch");
   const uint32_t totalRoutes = rows * kRoutesPerToken;
+  const bool useMpp = rows >= 17u && useFv51Mpp();
 
   const Fv51MoeParams guParams{.rows = rows, .routes_per_row = kRoutesPerToken, .out_cols = kHidden, .in_cols = kHidden};
   if (rows == 1) {
@@ -196,6 +241,22 @@ void Fv51::addMoeExperts(metal::CommandGraph &graph, const Fv51InklingWeights &w
               {layer.moeGuPay, layer.moeGuAl, layer.moeMeta, buffers.scratch.selectedExperts, scratch.xRot,
                weights.expCb128k, scratch.moeGu},
               guParams, {kHidden / 32u, totalRoutes, 1}, {128, 1, 1});
+  } else if (useMpp) {
+    const metal::IndirectGrid grid1{scratch.moeTiles, 0};
+    const metal::IndirectGrid grid2{scratch.moeTiles, 16};
+    const metal::IndirectGrid gridMpp{scratch.moeTiles, 32};
+    graph.add("fv51_moe_gu_1r_v2",
+              {layer.moeGuPay, layer.moeGuAl, layer.moeMeta, scratch.moeTiles, scratch.xRot, weights.expCb128k,
+               scratch.moeGu},
+              guParams, {kHidden / 32u, totalRoutes, 1}, grid1, {128, 1, 1});
+    graph.add("fv51_moe_gu_2r_v2",
+              {layer.moeGuPay, layer.moeGuAl, layer.moeMeta, scratch.moeTiles, scratch.xRot, weights.expCb128k,
+               scratch.moeGu},
+              guParams, {kHidden / 32u, std::max(1u, totalRoutes / 2u), 1}, grid2, {128, 1, 1});
+    graph.add("fv51_moe_gu_mpp",
+              {layer.moeGuPay, layer.moeGuAl, layer.moeMeta, scratch.moeTiles, scratch.moeSortedRoutes, scratch.xRot,
+               weights.expCb128k, scratch.moeGu},
+              guParams, {18u, std::max(1u, totalRoutes / 4u), 1}, gridMpp, {128, 1, 1});
   } else {
     const metal::IndirectGrid grid1{scratch.moeTiles, 0};
     const metal::IndirectGrid grid2{scratch.moeTiles, 16};
@@ -219,6 +280,22 @@ void Fv51::addMoeExperts(metal::CommandGraph &graph, const Fv51InklingWeights &w
               {layer.moeDnPay, layer.moeDnAl, layer.moeMeta, buffers.scratch.selectedExperts, buffers.scratch.routeRows,
                scratch.moeDnRot, weights.expCb128k, buffers.scratch.expertOutput},
               dnParams, {kHidden / 32u, totalRoutes, 1}, {64, 1, 1});
+  } else if (useMpp) {
+    const metal::IndirectGrid grid1{scratch.moeTiles, 0};
+    const metal::IndirectGrid grid2{scratch.moeTiles, 16};
+    const metal::IndirectGrid gridMpp{scratch.moeTiles, 32};
+    graph.add("fv51_moe_dn_1r_v2",
+              {layer.moeDnPay, layer.moeDnAl, layer.moeMeta, scratch.moeTiles, buffers.scratch.routeRows,
+               scratch.moeDnRot, weights.expCb128k, buffers.scratch.expertOutput},
+              dnParams, {kHidden / 32u, totalRoutes, 1}, grid1, {64, 1, 1});
+    graph.add("fv51_moe_dn_2r_v2",
+              {layer.moeDnPay, layer.moeDnAl, layer.moeMeta, scratch.moeTiles, buffers.scratch.routeRows,
+               scratch.moeDnRot, weights.expCb128k, buffers.scratch.expertOutput},
+              dnParams, {kHidden / 32u, std::max(1u, totalRoutes / 2u), 1}, grid2, {64, 1, 1});
+    graph.add("fv51_moe_dn_mpp",
+              {layer.moeDnPay, layer.moeDnAl, layer.moeMeta, scratch.moeTiles, scratch.moeSortedRoutes,
+               buffers.scratch.routeRows, scratch.moeDnRot, weights.expCb128k, buffers.scratch.expertOutput},
+              dnParams, {18u, std::max(1u, totalRoutes / 4u), 1}, gridMpp, {128, 1, 1});
   } else {
     const metal::IndirectGrid grid1{scratch.moeTiles, 0};
     const metal::IndirectGrid grid2{scratch.moeTiles, 16};
