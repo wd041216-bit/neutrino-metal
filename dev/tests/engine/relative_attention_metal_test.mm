@@ -121,6 +121,23 @@ double clipFactor(std::span<const double> head, double clip) {
   return std::min(clip / (std::sqrt(squares) + SPLASH_RELATIVE_ATTENTION_CLIP_EPSILON), 1.0);
 }
 
+void fwht128(std::vector<double> &v) {
+  for (size_t len = 1; len < 128; len <<= 1)
+    for (size_t i = 0; i < 128; i += 2 * len)
+      for (size_t j = 0; j < len; ++j) {
+        const double a = v[i + j], b = v[i + j + len];
+        v[i + j] = a + b;
+        v[i + j + len] = a - b;
+      }
+  const double scale = 1.0 / std::sqrt(128.0);
+  for (double &x : v) x *= scale;
+}
+
+inline int8_t unpackQ4RotNibble(uint8_t byte, uint32_t d) {
+  const int8_t v = static_cast<int8_t>((d & 1u) ? byte : static_cast<uint8_t>(byte << 4));
+  return static_cast<int8_t>(v >> 4);
+}
+
 // Pages below a window, and slots past a history until its rows are stored, hold NaNs.
 struct Case final {
   kv::Layout layout;
@@ -139,6 +156,13 @@ struct Case final {
 
   [[nodiscard]] uint32_t page(uint32_t lane, uint32_t token) const { return pages[lane][token / kPageTokens]; }
   [[nodiscard]] double key(uint32_t lane, uint32_t head, uint32_t token, uint32_t dimension) const {
+    if (layout.format == kv::Format::Q4Rot) {
+      const uint64_t b = splash_kv_key_element(head, token % kPageTokens, dimension / 2, kHeadDimension / 2);
+      const int8_t q = unpackQ4RotNibble(pool.slab<uint8_t>(kLayer, SPLASH_KV_KEYS, page(lane, token))[b], dimension);
+      const float s = float(pool.slab<__fp16>(kLayer, SPLASH_KV_KEY_SCALES, page(lane, token))[
+          splash_kv_scale_element(head, token % kPageTokens)]);
+      return double(q) * double(s);
+    }
     const uint64_t index = splash_kv_key_element(head, token % kPageTokens, dimension, kHeadDimension);
     if (layout.format == kv::Format::BFloat16)
       return bf16ToFloat(pool.slab<uint16_t>(kLayer, SPLASH_KV_KEYS, page(lane, token))[index]);
@@ -147,6 +171,14 @@ struct Case final {
                splash_kv_scale_element(head, token % kPageTokens)];
   }
   [[nodiscard]] double value(uint32_t lane, uint32_t head, uint32_t token, uint32_t dimension) const {
+    if (layout.format == kv::Format::Q4Rot) {
+      const uint64_t b = splash_kv_value_element(head, token % kPageTokens, dimension / 2, kHeadDimension / 2);
+      const int8_t q =
+          unpackQ4RotNibble(pool.slab<uint8_t>(kLayer, SPLASH_KV_VALUES, page(lane, token))[b], dimension);
+      const float s = float(pool.slab<__fp16>(kLayer, SPLASH_KV_VALUE_SCALES, page(lane, token))[
+          splash_kv_scale_element(head, token % kPageTokens)]);
+      return double(q) * double(s);
+    }
     const uint64_t index = pool.valueElement(head, token % kPageTokens, dimension);
     if (layout.format == kv::Format::BFloat16)
       return bf16ToFloat(pool.slab<uint16_t>(kLayer, SPLASH_KV_VALUES, page(lane, token))[index]);
@@ -192,11 +224,17 @@ Case makeCase(metal::MetalBackend &backend, kv::Format format, bool int8Queries,
       bias, {contents<uint16_t>(data.weights.bias.table), RelativeAttention::kBiasTableValues});
   require(data.weights.bias.low == fineBias, "a bias table needs its second rows for BF16's values, or not for others");
   const bool quantized = format == kv::Format::Int8;
+  const bool q4rot = format == kv::Format::Q4Rot;
   const uint32_t nan = ids.back();
   for (uint32_t tensor = SPLASH_KV_KEYS; tensor <= SPLASH_KV_VALUE_SCALES; ++tensor) {
     const auto bytes = data.pool.layerSpans(nan, kLayer)[tensor];
-    if (tensor % 2 == 0 && quantized)
+    if (tensor % 2 == 0 && (quantized || q4rot))
       std::fill(bytes.begin(), bytes.end(), std::byte{0x7f});
+    else if (q4rot)
+      for (size_t at = 0; at + 2 <= bytes.size(); at += 2) {
+        const uint16_t bits = 0x7e00u;
+        std::memcpy(bytes.data() + at, &bits, 2);
+      }
     else
       for (size_t at = 0; at + 4 <= bytes.size(); at += 4) {
         const uint32_t bits = tensor % 2 ? 0x7fc00000u : 0x7fc07fc0u;
@@ -224,10 +262,32 @@ Case makeCase(metal::MetalBackend &backend, kv::Format format, bool int8Queries,
           if (quantized)
             for (const uint32_t tensor : {SPLASH_KV_KEY_SCALES, SPLASH_KV_VALUE_SCALES})
               data.pool.slab<float>(kLayer, tensor, id)[scale] = std::nanf("");
+          else if (q4rot)
+            for (const uint32_t tensor : {SPLASH_KV_KEY_SCALES, SPLASH_KV_VALUE_SCALES}) {
+              const uint16_t nan16 = 0x7e00u;
+              std::memcpy(&data.pool.slab<uint16_t>(kLayer, tensor, id)[scale], &nan16, 2);
+            }
           else
             for (uint32_t dimension = 0; dimension < kHeadDimension; ++dimension)
               data.pool.slab<uint16_t>(kLayer, SPLASH_KV_KEYS, id)[splash_kv_key_element(head, place, dimension,
                                                                                          kHeadDimension)] = 0x7fc0;
+          continue;
+        }
+        if (q4rot) {
+          data.pool.slab<__fp16>(kLayer, SPLASH_KV_KEY_SCALES, id)[scale] =
+              static_cast<__fp16>(0.35f * (1 + float((token + head) % 9) / 16));
+          data.pool.slab<__fp16>(kLayer, SPLASH_KV_VALUE_SCALES, id)[scale] =
+              static_cast<__fp16>(0.14f * (1 + float((token * 5 + head) % 11) / 16));
+          for (uint32_t b = 0; b < kHeadDimension / 2; ++b) {
+            const int kl = std::clamp(int(std::lround(7.0f * unit(seedOf(6, lane, token, head * kHeadDimension + 2 * b)))), -7, 7);
+            const int kh = std::clamp(int(std::lround(7.0f * unit(seedOf(6, lane, token, head * kHeadDimension + 2 * b + 1)))), -7, 7);
+            const int vl = std::clamp(int(std::lround(7.0f * unit(seedOf(7, lane, token, head * kHeadDimension + 2 * b)))), -7, 7);
+            const int vh = std::clamp(int(std::lround(7.0f * unit(seedOf(7, lane, token, head * kHeadDimension + 2 * b + 1)))), -7, 7);
+            data.pool.slab<uint8_t>(kLayer, SPLASH_KV_KEYS, id)[splash_kv_key_element(head, place, b, kHeadDimension / 2)] =
+                static_cast<uint8_t>((kl & 0xF) | ((kh & 0xF) << 4));
+            data.pool.slab<uint8_t>(kLayer, SPLASH_KV_VALUES, id)[splash_kv_value_element(head, place, b, kHeadDimension / 2)] =
+                static_cast<uint8_t>((vl & 0xF) | ((vh & 0xF) << 4));
+          }
           continue;
         }
         if (quantized) {
@@ -411,9 +471,49 @@ void checkStore(const Case &data, const Step &step, const std::string &what) {
         const double keyClip = clipFactor(keys, SPLASH_RELATIVE_ATTENTION_QK_CLIP);
         const double inverse = 1 / std::sqrt(squares / kHeadDimension + 1e-6);
         double keyLargest = 0, valueLargest = 0;
+        if (data.layout.format == kv::Format::Q4Rot) {
+          std::vector<double> kRot(kHeadDimension), vRot(kHeadDimension);
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            kRot[d] = bf16(float(keys[d] * keyClip));
+            vRot[d] = bf16(float(values[d] * inverse));
+          }
+          fwht128(kRot);
+          fwht128(vRot);
+          double kMax = 0, vMax = 0;
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            kMax = std::max(kMax, std::fabs(kRot[d]));
+            vMax = std::max(vMax, std::fabs(vRot[d]));
+          }
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            require(std::fabs(data.key(lane, head, token, d) - kRot[d]) <= (kMax / 7.0) * 0.52 + 2e-3 * kMax &&
+                        std::fabs(data.value(lane, head, token, d) - vRot[d]) <= (vMax / 7.0) * 0.52 + 2e-3 * vMax,
+                    at + ": a stored Q4Rot key or value is off its rotated row");
+          }
+          continue;
+        }
         for (uint32_t d = 0; d < kHeadDimension; ++d) {
           keyLargest = std::max(keyLargest, std::fabs(keys[d] * keyClip));
           valueLargest = std::max(valueLargest, std::fabs(values[d] * inverse));
+        }
+        if (data.layout.format == kv::Format::Q4Rot) {
+          std::vector<double> kRot(kHeadDimension), vRot(kHeadDimension);
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            kRot[d] = bf16(float(keys[d] * keyClip));
+            vRot[d] = bf16(float(values[d] * inverse));
+          }
+          fwht128(kRot);
+          fwht128(vRot);
+          double kMax = 0, vMax = 0;
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            kMax = std::max(kMax, std::fabs(kRot[d]));
+            vMax = std::max(vMax, std::fabs(vRot[d]));
+          }
+          for (uint32_t d = 0; d < kHeadDimension; ++d) {
+            require(std::fabs(data.key(lane, head, token, d) - kRot[d]) <= (kMax / 7.0) * 0.52 + 2e-3 * kMax &&
+                        std::fabs(data.value(lane, head, token, d) - vRot[d]) <= (vMax / 7.0) * 0.52 + 2e-3 * vMax,
+                    at + ": a stored Q4Rot key or value is off its rotated row");
+          }
+          continue;
         }
         for (uint32_t d = 0; d < kHeadDimension; ++d) {
           const double key = keys[d] * keyClip, value = values[d] * inverse;
@@ -504,6 +604,10 @@ Reference reference(const Case &data, const Step &step, const StoredKv &kv, uint
   const std::vector<double> states = prepared(kStates, SPLASH_RELATIVE_ATTENTION_STATE_CLIP, [&](uint32_t k) {
     return double(projection(lane, absolute, kStateOffset + head * kStates + k)) * double(relativeScale(head, k));
   });
+  if (data.layout.format == kv::Format::Q4Rot) {
+    fwht128(queries);
+    for (double &v : queries) v = bf16(float(v));
+  }
   if (data.int8Queries) {
     float largest = 0;
     for (const double value : queries) largest = std::max(largest, float(std::fabs(value)));
@@ -538,6 +642,16 @@ Reference reference(const Case &data, const Step &step, const StoredKv &kv, uint
       const double value = stored[d];
       result.output[d] += weight * value;
       result.mass[d] += weight * std::fabs(value);
+    }
+  }
+  if (data.layout.format == kv::Format::Q4Rot) {
+    std::vector<double> o(result.output.begin(), result.output.end());
+    fwht128(o);
+    double maxMass = 0.0;
+    for (uint32_t d = 0; d < kHeadDimension; ++d) maxMass = std::max(maxMass, result.mass[d]);
+    for (uint32_t d = 0; d < kHeadDimension; ++d) {
+      result.output[d] = o[d];
+      result.mass[d] = maxMass * 1.5;
     }
   }
   return result;
@@ -781,7 +895,7 @@ void checkPlans(const metal::MetalBackend &backend) {
   const std::array prompt{chunk(5000, 300)}, few{chunk(5000, 3)};
   const bool quads = device.matmulLanes == ops::MatmulLanes::Quads;
   const std::string pairs = quads ? "" : "_pairs";
-  for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16}) {
+  for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16, kv::Format::Q4Rot}) {
     const kv::Layout layout = layoutOf(format);
     const std::string name(kv::formatFacts(format)->kernelPrefix);
     const ops::AttentionWorkspace sequence = RelativeAttention::sequenceWorkspace(layout);
@@ -806,7 +920,7 @@ void checkPlans(const metal::MetalBackend &backend) {
       // INT8 queries need the quads layout.
       if (quads || format != kv::Format::Int8)
         require(of(prompt, 1, ops::StepKind::Prefill).pipeline() ==
-                    "relative_attention_" + std::string(format == kv::Format::Int8 ? "q8q" : "bf16") + pairs + window,
+                    "relative_attention_" + std::string(format == kv::Format::Int8 ? "q8q" : name) + pairs + window,
                 "INT8 queries score INT8 pages alone");
       else
         rejects([&] { static_cast<void>(of(prompt, 1, ops::StepKind::Prefill)); },
@@ -867,6 +981,77 @@ void checkPlans(const metal::MetalBackend &backend) {
   std::cout << "plans: kernels, parts and refusals PASS\n";
 }
 
+void checkQ4RotCommitAndCosine(metal::MetalBackend &backend) {
+  // 1. Path commit moves packed 64-byte K/V rows and half scales accurately across page boundaries.
+  const kv::Layout layout = layoutOf(kv::Format::Q4Rot);
+  HostKvExtents pool(backend, layout, 4u, 2u);
+  std::vector<uint32_t> pages = {0u, 3u, 4u};
+  auto table = zeroed(backend, pages.size() * sizeof(SplashKvPage));
+  pool.writeTable(pages, table);
+  const uint32_t committed = 30u; // slots 30,31 on page 0; 32..37 on page 3; 38..45 on page 4
+  const uint32_t path = (1u << 0) | (1u << 2) | (1u << 5); // accepted depths 0,1,2 <- rows 0,2,5
+  for (uint32_t row = 0; row < 6u; ++row)
+    for (uint32_t head = 0; head < kKvHeads; ++head) {
+      const uint32_t absTok = committed + row;
+      const uint32_t pid = pages[absTok / kPageTokens], pt = absTok % kPageTokens;
+      pool.slab<__fp16>(0u, SPLASH_KV_KEY_SCALES, pid)[splash_kv_scale_element(head, pt)] = static_cast<__fp16>(0.1f + row * 0.05f);
+      pool.slab<__fp16>(0u, SPLASH_KV_VALUE_SCALES, pid)[splash_kv_scale_element(head, pt)] = static_cast<__fp16>(0.2f + row * 0.03f);
+      for (uint32_t b = 0; b < kHeadDimension / 2; ++b) {
+        pool.slab<uint8_t>(0u, SPLASH_KV_KEYS, pid)[splash_kv_key_element(head, pt, b, kHeadDimension / 2)] =
+            static_cast<uint8_t>((row * 31u + head * 13u + b * 7u) & 0xFFu);
+        pool.slab<uint8_t>(0u, SPLASH_KV_VALUES, pid)[splash_kv_value_element(head, pt, b, kHeadDimension / 2)] =
+            static_cast<uint8_t>((row * 17u + head * 29u + b * 5u) & 0xFFu);
+      }
+    }
+  auto pathsBuf = zeroed(backend, sizeof(uint32_t));
+  *contents<uint32_t>(pathsBuf) = path;
+  metal::CommandGraph graph;
+  RelativeAttention::addPathCommit(graph, layout, 1u, pool.extentPages(),
+                                     ops::laneTable({std::span(&table, 1)}),
+                                     std::span(&committed, 1), 6u, pathsBuf);
+  static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
+  const std::array<uint32_t, 3> srcRows{0u, 2u, 5u};
+  for (uint32_t depth = 0; depth < 3u; ++depth) {
+    const uint32_t row = srcRows[depth], dstTok = committed + depth;
+    const uint32_t pid = pages[dstTok / kPageTokens], pt = dstTok % kPageTokens;
+    for (uint32_t head = 0; head < kKvHeads; ++head) {
+      require(float(pool.slab<__fp16>(0u, SPLASH_KV_KEY_SCALES, pid)[splash_kv_scale_element(head, pt)]) ==
+                  float(static_cast<__fp16>(0.1f + row * 0.05f)),
+              "q4rot commit K scale mismatch");
+      require(float(pool.slab<__fp16>(0u, SPLASH_KV_VALUE_SCALES, pid)[splash_kv_scale_element(head, pt)]) ==
+                  float(static_cast<__fp16>(0.2f + row * 0.03f)),
+              "q4rot commit V scale mismatch");
+      for (uint32_t b = 0; b < kHeadDimension / 2; ++b) {
+        require(pool.slab<uint8_t>(0u, SPLASH_KV_KEYS, pid)[splash_kv_key_element(head, pt, b, kHeadDimension / 2)] ==
+                    static_cast<uint8_t>((row * 31u + head * 13u + b * 7u) & 0xFFu),
+                "q4rot commit K byte mismatch");
+        require(pool.slab<uint8_t>(0u, SPLASH_KV_VALUES, pid)[splash_kv_value_element(head, pt, b, kHeadDimension / 2)] ==
+                    static_cast<uint8_t>((row * 17u + head * 29u + b * 5u) & 0xFFu),
+                "q4rot commit V byte mismatch");
+      }
+    }
+  }
+
+  // 2. Real end-to-end cosine similarity of Q4Rot (store + attend) vs unquantized BF16 attention.
+  constexpr uint32_t kRows = 64u;
+  const Case dBf = makeCase(backend, kv::Format::BFloat16, false, kFull, 1, kRows, {0u});
+  const Case dQ4 = makeCase(backend, kv::Format::Q4Rot, false, kFull, 1, kRows, {0u});
+  const Step sBf = makeStep(backend, dBf, 0, kRows, kRows);
+  const Step sQ4 = makeStep(backend, dQ4, 0, kRows, kRows);
+  run(backend, dBf, sBf, planOf(backend, dBf, sBf, ops::StepKind::Prefill));
+  run(backend, dQ4, sQ4, planOf(backend, dQ4, sQ4, ops::StepKind::Prefill));
+  double dot = 0.0, nA = 0.0, nB = 0.0;
+  const uint64_t total = uint64_t{kRows} * kQueryHeads * kHeadDimension;
+  for (uint64_t i = 0; i < total; ++i) {
+    const double a = bf16ToFloat(contents<uint16_t>(sBf.output)[i]);
+    const double b = bf16ToFloat(contents<uint16_t>(sQ4.output)[i]);
+    dot += a * b; nA += a * a; nB += b * b;
+  }
+  const double cosSim = dot / (std::sqrt(nA) * std::sqrt(nB) + 1e-12);
+  require(cosSim > 0.98, "Q4Rot vs BF16 attention cosine similarity below 0.98: " + std::to_string(cosSim));
+  std::cout << "q4rot path commit PASS; q4rot vs bf16 end-to-end cosine=" << cosSim << " PASS\n";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -876,7 +1061,8 @@ int main(int argc, char **argv) {
     checkPlans(backend);
     const bool int8 = ops::KernelCalibration::of(backend.capabilities()).matmulLanes == ops::MatmulLanes::Quads;
     for (const auto &[format, int8Queries] : {std::pair{kv::Format::Int8, false}, std::pair{kv::Format::Int8, true},
-                                              std::pair{kv::Format::BFloat16, false}}) {
+                                              std::pair{kv::Format::BFloat16, false},
+                                              std::pair{kv::Format::Q4Rot, false}}) {
       // No Apple9 GPU scores INT8 queries.
       if (int8Queries && !int8) continue;
       // On either side of the window; a chunk again as several.
@@ -923,9 +1109,10 @@ int main(int argc, char **argv) {
       }
       checkWindowWithinHistory(backend, format, int8Queries);
     }
-    for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16})
+    for (const kv::Format format : {kv::Format::Int8, kv::Format::BFloat16, kv::Format::Q4Rot})
       for (const uint32_t cap : {kLaneRows, uint32_t{SPLASH_TARGET_VERIFY_ROWS}})
         checkTable(backend, format, cap, {1, 4});
+    checkQ4RotCommitAndCosine(backend);
     std::cout << "relative attention PASS\n";
     return 0;
   } catch (const std::exception &error) {

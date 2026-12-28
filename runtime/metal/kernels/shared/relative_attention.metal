@@ -19,6 +19,7 @@
         thread_index, lane, simd_group);                                                                      \
   }
 RELATIVE_ATTENTION_STORE(relative_attention_q8_store, int8_t, RelativeAttentionStored::StagedBytes)
+RELATIVE_ATTENTION_STORE(relative_attention_q4rot_store, SplashKvQ4Rot, RelativeAttentionStored::StagedBytes)
 RELATIVE_ATTENTION_STORE(relative_attention_bf16_store, bfloat, 4)
 #undef RELATIVE_ATTENTION_STORE
 
@@ -64,15 +65,16 @@ inline void relative_attention_phase(
     }
   const auto attend = [&](auto form) RELATIVE_INLINE {
     using Form = decltype(form);
-    relative_attention_stage<Form::Rows>(projection, rows.first, query_scale, relative_scale, Window == 0, part,
-                                         place.kv_head, scratch, lane, sg);
+    constexpr bool Rotate = is_same_v<CacheElement, SplashKvQ4Rot>;
+    relative_attention_stage<Form::Rows, Rotate>(projection, rows.first, query_scale, relative_scale, Window == 0, part,
+                                                 place.kv_head, scratch, lane, sg);
     const RelativeAttentionSplits splits{partials + slot * SlotValues, statistics + slot * MostRows * 2,
                                          counters + sequence.first_slot + index, place.split, run.written,
                                          !Decode && run.resumes, !Decode && run.pauses};
     relative_attention_pages<Form::Rows, Form::Pages, Window, Decode, Lanes, CacheElement>(
         table, relative.low_table != 0, page_table, params.kv, place.kv_head, part, run.begin, run.end, splits, scratch,
         lane, sg, [&](thread auto &running, thread const float *sums, thread const float *references) RELATIVE_INLINE {
-          relative_attention_finish<Form::Rows, Form::Pages, Lanes>(
+          relative_attention_finish<Form::Rows, Form::Pages, Lanes, Rotate>(
               running, sums, references, part, place.kv_head, splits,
               {projection, hidden, out_table, out_sums, rows.first, relative.writes_table != 0}, scratch, lane, sg);
         });
@@ -109,7 +111,8 @@ template <class... Forms> constexpr ushort relative_attention_step_pages() {
                    constant SplashRelativeAttentionParams &params [[buffer(14)]],                             \
                    constant ulong *page_tables [[buffer(15)]], uint group [[threadgroup_position_in_grid]],   \
                    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) { \
-    using Scratch = RelativeAttentionScratch<relative_attention_page_rows<__VA_ARGS__>(), QueryElement>;       \
+    using Scratch = RelativeAttentionScratch<relative_attention_page_rows<__VA_ARGS__>(), QueryElement,                 \
+                                             is_same_v<CacheElement, SplashKvQ4Rot>>;                                 \
     threadgroup Scratch scratch;                                                                              \
     relative_attention_phase<Decode, Window, CacheElement, Lanes, Scratch, __VA_ARGS__>(                      \
         projection, keys, values, query_scale, relative_scale, table, partials, statistics, counters, hidden, \
@@ -120,8 +123,11 @@ template <class... Forms> constexpr ushort relative_attention_step_pages() {
 #define RELATIVE_QUAD_FORMS RelativeAttentionForm<8, 4>, RelativeAttentionForm<16, 2>, RelativeAttentionForm<32, 2>
 #define RELATIVE_PAIR_FORMS \
   RelativeAttentionForm<8, 4>, RelativeAttentionForm<16, 4>, RelativeAttentionForm<24, 4>, RelativeAttentionForm<32, 2>
+#define RELATIVE_Q4ROT_FORMS \
+  RelativeAttentionForm<16, 2>, RelativeAttentionForm<32, 2>
 static_assert(relative_attention_step_pages<RELATIVE_QUAD_FORMS>() == SPLASH_RELATIVE_ATTENTION_STEP_PAGES &&
-                  relative_attention_step_pages<RELATIVE_PAIR_FORMS>() == SPLASH_RELATIVE_ATTENTION_STEP_PAGES,
+                  relative_attention_step_pages<RELATIVE_PAIR_FORMS>() == SPLASH_RELATIVE_ATTENTION_STEP_PAGES &&
+                  relative_attention_step_pages<RELATIVE_Q4ROT_FORMS>() == SPLASH_RELATIVE_ATTENTION_STEP_PAGES,
               "a plan counts a step's pages as the fewest any form takes");
 #define RELATIVE_ATTENTION_FORMATS(Suffix, Decode, Window)                                                    \
   RELATIVE_ATTENTION(relative_attention_q8##Suffix, Decode, Window, int8_t, bfloat, MatmulLaneQuads,          \
@@ -130,20 +136,27 @@ static_assert(relative_attention_step_pages<RELATIVE_QUAD_FORMS>() == SPLASH_REL
                      RELATIVE_QUAD_FORMS)                                                                     \
   RELATIVE_ATTENTION(relative_attention_bf16##Suffix, Decode, Window, bfloat, bfloat, MatmulLaneQuads,        \
                      RELATIVE_QUAD_FORMS)                                                                     \
+  RELATIVE_ATTENTION(relative_attention_q4rot##Suffix, Decode, Window, SplashKvQ4Rot, bfloat,                 \
+                     MatmulLaneQuads, RELATIVE_Q4ROT_FORMS)                                                   \
   RELATIVE_ATTENTION(relative_attention_q8_pairs##Suffix, Decode, Window, int8_t, bfloat, MatmulLanePairs,    \
                      RELATIVE_PAIR_FORMS)                                                                     \
   RELATIVE_ATTENTION(relative_attention_bf16_pairs##Suffix, Decode, Window, bfloat, bfloat, MatmulLanePairs,  \
-                     RELATIVE_PAIR_FORMS)
+                     RELATIVE_PAIR_FORMS)                                                                     \
+  RELATIVE_ATTENTION(relative_attention_q4rot_pairs##Suffix, Decode, Window, SplashKvQ4Rot, bfloat,           \
+                     MatmulLanePairs, RELATIVE_Q4ROT_FORMS)
 RELATIVE_ATTENTION_FORMATS(, false, 0)
 RELATIVE_ATTENTION_FORMATS(_w1023, false, 1023)
 RELATIVE_ATTENTION_FORMATS(_lanes, true, 0)
 RELATIVE_ATTENTION_FORMATS(_lanes_w1023, true, 1023)
 #undef RELATIVE_ATTENTION_FORMATS
+#undef RELATIVE_Q4ROT_FORMS
 #undef RELATIVE_PAIR_FORMS
 #undef RELATIVE_QUAD_FORMS
 #undef RELATIVE_ATTENTION
 
 // These pages store values dimension-major.
 PAGED_ATTENTION_PATH_COMMIT(relative_attention_q8_commit, SplashRelativeKvHeads, SplashRelativeHeadDim, int8_t, false)
+PAGED_ATTENTION_PATH_COMMIT(relative_attention_q4rot_commit, SplashRelativeKvHeads, SplashRelativeHeadDim,
+                            SplashKvQ4Rot, false)
 PAGED_ATTENTION_PATH_COMMIT(relative_attention_bf16_commit, SplashRelativeKvHeads, SplashRelativeHeadDim, bfloat, false)
 #undef PAGED_ATTENTION_PATH_COMMIT

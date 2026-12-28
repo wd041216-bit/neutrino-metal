@@ -6,6 +6,7 @@
 #include "metal/kernels/common/chunk_softmax.h"
 #include "metal/kernels/common/gguf_sgmatrix.h"
 #include "metal/kernels/common/int8_activations.h"
+#include "metal/kernels/common/kv_q4rot.h"
 #include "metal/kernels/common/matmul_lanes.h"
 #include "metal/kernels/common/paged_attention_tile.h"
 #include "metal/kernels/common/relative_attention_store.h"
@@ -48,13 +49,14 @@ template <ushort M, ushort StepPages> struct RelativeAttentionForm {
 
 // Weights are [page][row][token], rows SplashRelativeSpan apart as the biases before them are; `raised` holds one bit
 // per row whose reference a step raises.
-template <ushort PageRows, typename Query> struct RelativeAttentionScratch {
+template <ushort PageRows, typename Query, bool StageKv = false> struct RelativeAttentionScratch {
   static constexpr constant ushort Rows = SPLASH_RELATIVE_ATTENTION_PART_ROWS;
   using QueryElement = Query;
   static_assert(Rows <= 32, "the raised rows are a word's bits");
   alignas(16) Query queries[Rows * SplashRelativeHeadDim];
   alignas(16) bfloat states[Rows * SPLASH_RELATIVE_ATTENTION_STATES];
   alignas(16) half weights[PageRows * SplashRelativeSpan];
+  alignas(16) int8_t kv_stage[StageKv ? 2 * SplashKvPageTokens * SplashRelativeHeadDim : 4];
   float scales[Rows];
   float references[Rows];
   float totals[Rows];
@@ -112,9 +114,12 @@ RELATIVE_INLINE inline void relative_attention_pages(
   constexpr ushort HeldRows = M / 8, OwnRows = Scored / 8;
   static_assert(Scored * Bands == M && OwnRows * 8 == Scored, "the simdgroups share a step's rows out evenly");
   static_assert(Bands * Pages == SplashRelativeSimdgroups, "the simdgroups share a step's pages out evenly");
+  constexpr bool IsQ4Rot = is_same_v<CacheElement, SplashKvQ4Rot>;
   constexpr bool Quantized = SplashKvFormat<CacheElement>::TokenScales;
-  static_assert(splash_kv_element_per_dimension<CacheElement>(), "a part reads one element a dimension");
+  static_assert(splash_kv_element_per_dimension<CacheElement>() || IsQ4Rot,
+                "a part reads one element a dimension or unpacked Q4Rot");
   static_assert(Quantized || is_same_v<QueryElement, bfloat>, "INT8 queries take INT8 keys");
+  static_assert(!IsQ4Rot || Pages <= 2, "Q4Rot stages up to 2 pages in threadgroup memory");
   using Score = conditional_t<is_same_v<QueryElement, int8_t>, int, float>;
   using Few = vec<float, Run>;
   using FewHalf = vec<half, Run>;
@@ -150,7 +155,11 @@ RELATIVE_INLINE inline void relative_attention_pages(
   matmul2d<pv_descriptor, execution_simdgroup> pv;
   auto query_rows = tensor(scratch.queries + band * Scored * D, extents<int, D, Scored>(), array<int, 2>{1, D});
   auto state_rows = tensor(scratch.states + band * Scored * S, extents<int, S, Scored>(), array<int, 2>{1, S});
-  const auto key_tokens = [](device CacheElement *keys) RELATIVE_INLINE {
+  using Stored = typename SplashKvFormat<CacheElement>::Stored;
+  const auto key_tokens = [](device Stored *keys) RELATIVE_INLINE {
+    return tensor(keys, extents<int, D, N>(), array<int, 2>{1, D});
+  };
+  const auto tg_key_tokens = [](threadgroup int8_t *keys) RELATIVE_INLINE {
     return tensor(keys, extents<int, D, N>(), array<int, 2>{1, D});
   };
   const auto table_rows = [](device bfloat *from) RELATIVE_INLINE {
@@ -159,11 +168,15 @@ RELATIVE_INLINE inline void relative_attention_pages(
   const auto page_weights = [](threadgroup half *weights) RELATIVE_INLINE {
     return tensor(weights, extents<int, N, M>(), array<int, 2>{1, Span});
   };
-  const auto value_columns = [](device CacheElement *values) RELATIVE_INLINE {
+  const auto value_columns = [](device Stored *values) RELATIVE_INLINE {
     return tensor(values, extents<int, N, 32>(), array<int, 2>{1, N});
   };
-  auto running = pv.template get_destination_cooperative_tensor<decltype(page_weights(nullptr)),
-                                                                decltype(value_columns(nullptr)), float>();
+  const auto tg_value_columns = [](threadgroup int8_t *values) RELATIVE_INLINE {
+    return tensor(values, extents<int, N, 32>(), array<int, 2>{1, N});
+  };
+  using KeyTensor = conditional_t<IsQ4Rot, decltype(tg_key_tokens(nullptr)), decltype(key_tokens(nullptr))>;
+  using ValTensor = conditional_t<IsQ4Rot, decltype(tg_value_columns(nullptr)), decltype(value_columns(nullptr))>;
+  auto running = pv.template get_destination_cooperative_tensor<decltype(page_weights(nullptr)), ValTensor, float>();
 #pragma unroll
   for (ushort e = 0; e < Lanes::elements(HeldRows, Runs); ++e) running[e] = 0.0f;
   float sums[OwnRows];
@@ -208,8 +221,7 @@ RELATIVE_INLINE inline void relative_attention_pages(
     // The distance of the page's first column of biases; in a tree, at least that of the longest path.
     const int top = max(int(least) - int(token_start), 0) + SplashRelativeSlack;
     threadgroup half *own = scratch.weights + (slot * M + band * Scored) * Span;
-    auto scores = qk.template get_destination_cooperative_tensor<decltype(query_rows), decltype(key_tokens(nullptr)),
-                                                                 Score>();
+    auto scores = qk.template get_destination_cooperative_tensor<decltype(query_rows), KeyTensor, Score>();
     // FP16 costs a weight at most a factor of e^(1/128) for biases up to 32.
     half kept[Lanes::elements(OwnRows, SpanRuns)];
     if constexpr (Biased) {
@@ -224,8 +236,16 @@ RELATIVE_INLINE inline void relative_attention_pages(
 #pragma unroll
       for (ushort e = 0; e < Lanes::elements(OwnRows, SpanRuns); ++e) kept[e] = half(mixed[e]);
     }
-    auto keys = key_tokens(tensors.keys);
-    qk.run(query_rows, keys, scores);
+    if constexpr (IsQ4Rot) {
+      threadgroup int8_t *k_stage = scratch.kv_stage + slot * (N * D);
+      splash_q4rot_unpack_k_page(tensors.keys, k_stage, band * 32u + lane);
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      auto keys = tg_key_tokens(k_stage);
+      qk.run(query_rows, keys, scores);
+    } else {
+      auto keys = key_tokens(tensors.keys);
+      qk.run(query_rows, keys, scores);
+    }
     // Not redundant: without it macOS 26.5's driver miscomputes a step whose products read threadgroup memory and
     // whose lanes then write other threadgroup memory. A General part's first step follows the staging's barrier.
     if (!General || !opening) threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -246,7 +266,12 @@ RELATIVE_INLINE inline void relative_attention_pages(
 #pragma unroll
     for (ushort j = 0; j < Runs; ++j) {
       Few keys = 1.0f;
-      if constexpr (Quantized) keys = *reinterpret_cast<device const Few *>(tensors.key_scales + x + Stride * j);
+      if constexpr (Quantized) {
+        if constexpr (IsQ4Rot)
+          keys = Few(*reinterpret_cast<device const vec<half, Run> *>(tensors.key_scales + x + Stride * j));
+        else
+          keys = *reinterpret_cast<device const Few *>(tensors.key_scales + x + Stride * j);
+      }
 #pragma unroll
       for (ushort r = 0; r < OwnRows; ++r) {
         Few raw, added = 0.0f;
@@ -288,7 +313,10 @@ RELATIVE_INLINE inline void relative_attention_pages(
       return result;
     };
     const auto value_scales = [&](ushort j) RELATIVE_INLINE {
-      if constexpr (Quantized) return *reinterpret_cast<device const Few *>(tensors.value_scales + x + Stride * j);
+      if constexpr (IsQ4Rot)
+        return Few(*reinterpret_cast<device const vec<half, Run> *>(tensors.value_scales + x + Stride * j));
+      else if constexpr (Quantized)
+        return *reinterpret_cast<device const Few *>(tensors.value_scales + x + Stride * j);
       else return Few(1.0f);
     };
     if constexpr (General) {
@@ -372,8 +400,16 @@ RELATIVE_INLINE inline void relative_attention_pages(
     for (ushort p = 0; p < Pages; ++p) {
       if (General && first + p >= page_end) break;
       auto weights = page_weights(scratch.weights + p * M * Span);
-      auto values = value_columns(addressing.page(page_table[first + p]).values + sg * 32 * N);
-      pv.run(weights, values, running);
+      if constexpr (IsQ4Rot) {
+        threadgroup int8_t *v_stage = scratch.kv_stage + p * (N * D) + sg * (N * 32);
+        splash_q4rot_unpack_v_sg(addressing.page(page_table[first + p]).values, v_stage, sg, lane);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        auto values = tg_value_columns(v_stage);
+        pv.run(weights, values, running);
+      } else {
+        auto values = value_columns(addressing.page(page_table[first + p]).values + sg * 32 * N);
+        pv.run(weights, values, running);
+      }
     }
     // A barrier must follow the products before the lanes go on, into the finish too.
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -411,7 +447,7 @@ struct RelativeAttentionOutput {
 
 // The last split to arrive combines all of them with the sink, one more key with no value. A row whose sums are not
 // finite writes zeros. A part that pauses only saves its state.
-template <ushort M, ushort Pages, class Lanes, class Running, class Scratch>
+template <ushort M, ushort Pages, class Lanes, bool Rotate = false, class Running, class Scratch>
 RELATIVE_INLINE inline void relative_attention_finish(thread Running &running, thread const float *sums,
                                                       thread const float *references, RelativeAttentionPart part,
                                                       uint kv_head, RelativeAttentionSplits splits,
@@ -517,6 +553,40 @@ RELATIVE_INLINE inline void relative_attention_finish(thread Running &running, t
         numerators[r * Runs + j] +=
             weight * (of == splits.split ? held(r, j) : live ? Few(*kept(of, r, j)) : Few(0.0f));
     }
+  if constexpr (Rotate) {
+    static_assert(sizeof(scratch.queries) >= 8u * D * sizeof(float), "tg_out fits 8 rows of fp32");
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup float *tg_out = reinterpret_cast<threadgroup float *>(scratch.queries);
+#pragma unroll
+    for (ushort r = 0; r < HeldRows; ++r) {
+      const uint row = y + 8u * r;
+      const float denominator = denominators[row];
+#pragma unroll
+      for (ushort j = 0; j < Runs; ++j) {
+        const Few quotient = denominator > 0.0f ? numerators[r * Runs + j] / denominator : Few(0.0f);
+#pragma unroll
+        for (ushort i = 0; i < Run; ++i) tg_out[y * D + sg * 32 + x + Stride * j + i] = quotient[i];
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      for (uint rr = sg; rr < 8u; rr += SplashRelativeSimdgroups) {
+        const uint active_row = rr + 8u * r;
+        if (active_row >= part.active) continue;
+        const uint fused = part.first + active_row;
+        const ulong packed = output.packed + fused / SplashRelativeGroup;
+        const uint head = kv_head * SplashRelativeGroup + fused % SplashRelativeGroup;
+        float4 v = reinterpret_cast<threadgroup const float4 *>(tg_out + rr * D)[lane];
+        v = splash_q4rot_fwht128_vec4(v, lane);
+        const bfloat4 gates = *reinterpret_cast<device const bfloat4 *>(
+            output.projection + packed * Row::Stride + Row::GateOffset + head * D + lane * 4u);
+        bfloat4 out;
+#pragma unroll
+        for (uint i = 0; i < 4u; ++i)
+          out[i] = bfloat(float(bfloat(v[i])) * splash_sigmoid(float(gates[i])));
+        *reinterpret_cast<device bfloat4 *>(output.hidden + packed * Width + head * D + lane * 4u) = out;
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  } else {
 #pragma unroll
   for (ushort r = 0; r < HeldRows; ++r) {
     const uint row = y + 8u * r;
@@ -537,6 +607,7 @@ RELATIVE_INLINE inline void relative_attention_finish(thread Running &running, t
         value[i] = bfloat(float(bfloat(quotient[i])) * splash_sigmoid(float(gates[i])));
       *reinterpret_cast<device vec<bfloat, Run> *>(output.hidden + packed * Width + column) = value;
     }
+  }
   }
   if (output.writes_table) {
     // The device barrier makes the rows this threadgroup just wrote readable.
@@ -572,7 +643,7 @@ inline float relative_attention_log_scale(uint position) {
 
 // M fused rows, a row a simdgroup: scaled, clipped and rounded to bf16 as the source model does, queries also to INT8
 // codes where the scratch holds those. Rows past the part's get scale 0 and score nothing.
-template <ushort M, class Scratch>
+template <ushort M, bool Rotate = false, class Scratch>
 RELATIVE_INLINE inline void relative_attention_stage(device const bfloat *projection, ulong packed,
                                                      device const float *query_scale,
                                                      device const float *relative_scale, bool position_scaled,
@@ -622,7 +693,12 @@ RELATIVE_INLINE inline void relative_attention_stage(device const bfloat *projec
             char4(int8_activation_code(float4(rounded), block.inverse));
         scale *= as_type<float>(int8_activation_bits(block.scale, simd_all(!int8_activation_not_finite(rounded))));
       } else {
-        reinterpret_cast<threadgroup bfloat4 *>(scratch.queries + row * D)[lane] = rounded;
+        if constexpr (Rotate) {
+          const float4 q_rot = splash_q4rot_fwht128_vec4(float4(rounded), lane);
+          reinterpret_cast<threadgroup bfloat4 *>(scratch.queries + row * D)[lane] = bfloat4(q_rot);
+        } else {
+          reinterpret_cast<threadgroup bfloat4 *>(scratch.queries + row * D)[lane] = rounded;
+        }
       }
       if (lane == 0) scratch.scales[row] = row < part.active ? scale : 0.0f;
     }

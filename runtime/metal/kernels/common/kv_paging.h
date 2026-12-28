@@ -13,6 +13,7 @@ constant uint SplashKvPageTokens = SPLASH_TARGET_KV_BLOCK_TOKENS;
 // Scales are one a token that the softmax applies (TokenScales), or one a ScaleBlock dimensions applied on read.
 struct SplashKvNvfp4 {};
 struct SplashKvQ4 {};
+struct SplashKvQ4Rot {};
 template <typename CacheElement> struct SplashKvFormat;
 template <> struct SplashKvFormat<int8_t> {
   using Stored = int8_t;
@@ -46,6 +47,15 @@ template <> struct SplashKvFormat<SplashKvQ4> {
   static constexpr constant uint DataBits = 4;
   static constexpr constant bool TokenScales = false;
   static constexpr constant uint ScaleBlock = 32;
+};
+
+template <> struct SplashKvFormat<SplashKvQ4Rot> {
+  using Stored = uchar;
+  using Staged = int8_t;
+  using Scale = half;
+  static constexpr constant uint DataBits = 4;
+  static constexpr constant bool TokenScales = true;
+  static constexpr constant uint ScaleBlock = 0;
 };
 
 template <typename CacheElement>

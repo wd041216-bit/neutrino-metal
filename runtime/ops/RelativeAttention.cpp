@@ -35,7 +35,8 @@ AttentionWorkspace RelativeAttentionPlan::workspace() const noexcept {
 }
 
 bool RelativeAttention::stores(kv::Layout layout) noexcept {
-  return layout.valid() && (kv::formatBit(layout.format) & kv::kElementFormats) && layout.kvHeads == kKvHeads &&
+  return layout.valid() && (kv::formatBit(layout.format) & (kv::kElementFormats | kv::formatBit(kv::Format::Q4Rot))) &&
+         layout.kvHeads == kKvHeads &&
          layout.headDimension == kHeadDimension &&
          layout.reads == kv::Reads::EveryPage && !layout.valuesTokenMajor && !layout.indexDimension;
 }

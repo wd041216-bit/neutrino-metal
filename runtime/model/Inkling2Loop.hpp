@@ -217,6 +217,7 @@ struct Inkling2LoopLayout final : QwenHybridLayout {
     slidingLayers = schedule().slidingApplications();
     unrotatedLayers = (uint64_t{1} << layers) - 1;
     loraAdapters = false;
+    kvFormats = kv::kElementFormats | kv::formatBit(kv::Format::Q4Rot);
   }
 
   [[nodiscard]] constexpr Inkling2LoopSchedule schedule() const noexcept {

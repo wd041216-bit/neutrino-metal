@@ -18,7 +18,7 @@
 namespace splash::kv {
 
 // The numeric value is never stored: caches, status and logs use names.
-enum class Format : uint32_t { Int8 = 1, BFloat16 = 2, Nvfp4 = 3, Q4 = 4 };
+enum class Format : uint32_t { Int8 = 1, BFloat16 = 2, Nvfp4 = 3, Q4 = 4, Q4Rot = 5 };
 
 // Every fact of a format is read from its row, never by comparing formats. An empty storage name rules out that value
 // order. A change to the stored bytes must change persistentCacheNamespace.
@@ -48,6 +48,8 @@ inline constexpr std::array kFormatFacts{
                 "e2m1_e4m3_scale_per_16_k_token_major_v_token_major", "", 1},
     FormatFacts{Format::Q4, "q4_gs32_zpf16", "q4", 4, 0, 32, "affine_int4_group32", "float16", "",
                 "q4_gs32_zpf16_k_token_major_v_dimension_major_window_bf16", 4, Format::BFloat16},
+    FormatFacts{Format::Q4Rot, "q4rot", "q4rot", 4, sizeof(uint16_t), 0, "rotated_symmetric_int4", "float16", "",
+                "q4rot_s4_f16_scale_per_token_head_k_token_major_v_dimension_major"},
 };
 
 [[nodiscard]] constexpr const FormatFacts *formatFacts(Format format) noexcept {

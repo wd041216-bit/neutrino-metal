@@ -662,13 +662,14 @@ SERVE_OPTIONS = (
         "--kv-format",
         "memory",
         dict(
-            choices=("int8", "bf16", "nvfp4", "q4_gs32_zpf16"),
+            choices=("int8", "bf16", "nvfp4", "q4_gs32_zpf16", "q4rot"),
             default="int8",
             help="target KV cache storage (default: int8); bf16 uses about "
-            "twice the memory; nvfp4, for Qwen4-35B-A3B alone, and "
-            "q4_gs32_zpf16, for Muse Glimmer alone, store the 4-bit KV the "
-            "model was trained with, Muse Glimmer's sliding windows staying "
-            "bf16",
+            "twice the memory; q4rot halves int8 memory via Hadamard-rotated "
+            "symmetric 4-bit KV (for Inkling-2-Mini); nvfp4, for Qwen4-35B-A3B "
+            "alone, and q4_gs32_zpf16, for Muse Glimmer alone, store the 4-bit "
+            "KV the model was trained with, Muse Glimmer's sliding windows "
+            "staying bf16",
         ),
         engine=EngineArgument("--kv-format"),
     ),
