@@ -1157,7 +1157,7 @@ def parse_args(argv=None):
         metavar="OWNER/REPO",
     )
     parser.add_argument("--port", type=int, default=serve_options.DEFAULT_PORT)
-    parser.add_argument("--binary", default=str(ROOT / "build" / "splash"))
+    parser.add_argument("--binary", default=str(ROOT / "build" / "neutrino"))
     # Not a serve option: the launcher names the file in which the app follows a start.
     parser.add_argument("--serve-record", type=Path, metavar="PATH")
     serve_options.add_serve_arguments(parser)
@@ -1470,6 +1470,7 @@ def main():
             sampling_defaults=_sampling_defaults(family, args),
             max_image_pixels=args.max_image_pixels,
             image_format=family.image_format,
+            vision_budget=args.vision_budget,
             video_format=video_format,
             engine_binary=args.binary,
             thinking_codec=thinking_codec,

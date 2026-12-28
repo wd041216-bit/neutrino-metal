@@ -256,9 +256,15 @@ def prepare(payload: bytes, max_pixels: int = MAX_PIXELS) -> PreparedImage:
     return PreparedImage(grid_height, grid_width, pixels, digest_lo, digest_hi)
 
 
-def inkling_size(height: int, width: int, max_pixels: int) -> tuple[int, int]:
+def inkling_size(
+    height: int, width: int, max_pixels: int, *, max_tokens_override: int | None = None
+) -> tuple[int, int]:
     """The image's own size, scaled down only if its padded tokens exceed the budget."""
-    tokens = max_patches(max_pixels) // (MERGE * MERGE)
+    tokens = (
+        max(1, max_tokens_override)
+        if max_tokens_override is not None
+        else max_patches(max_pixels) // (MERGE * MERGE)
+    )
 
     def fits(first, second):
         return (
@@ -307,13 +313,81 @@ def composite_on_checkerboard(rgba):
     return Image.fromarray(composite, "RGB")
 
 
-def prepare_inkling(payload: bytes, max_pixels: int = MAX_PIXELS) -> PreparedImage:
+def image_complexity_score(pil_image) -> float:
+    """Fast grayscale gradient/edge density score in [0, 1] on a <=256px thumbnail (<2 ms)."""
+    import numpy as np
+    from PIL import Image
+
+    gray = pil_image.convert("L")
+    if max(gray.width, gray.height) > 256:
+        gray.thumbnail((256, 256), Image.Resampling.BILINEAR)
+    arr = np.asarray(gray, dtype=np.float32) / 255.0
+    if arr.shape[0] < 2 or arr.shape[1] < 2:
+        return 0.0
+    gx = np.abs(arr[:, 1:] - arr[:, :-1])[:-1, :]
+    gy = np.abs(arr[1:, :] - arr[:-1, :])[:, :-1]
+    mag = np.hypot(gx, gy)
+    strong_edges = float(np.mean(mag > 0.08))
+    mean_mag = float(np.mean(np.minimum(mag, 1.0)))
+    return 0.7 * strong_edges + 0.3 * mean_mag
+
+
+def adaptive_inkling_tokens(
+    pil_image,
+    max_pixels: int = MAX_PIXELS,
+    *,
+    detail: str = "auto",
+    image_count: int = 1,
+    mode: str = "auto",
+) -> int:
+    """Choose visual token cap by image detail, edge complexity, and multi-image count."""
+    max_tokens = max(1, max_patches(max_pixels) // (MERGE * MERGE))
+    if mode == "fixed" or detail == "high":
+        budget = max_tokens
+    elif detail == "low":
+        budget = min(256, max_tokens)
+    else:
+        score = image_complexity_score(pil_image)
+        if score < 0.08:
+            budget = min(576, max_tokens)
+        elif score < 0.18:
+            budget = min(1024, max_tokens)
+        elif score < 0.28:
+            budget = min(2048, max_tokens)
+        else:
+            budget = max_tokens
+    if image_count > 1:
+        floor = min(256, max_tokens)
+        budget = max(floor, min(budget, max_tokens // image_count))
+    return max(1, budget)
+
+
+def prepare_inkling(
+    payload: bytes,
+    max_pixels: int = MAX_PIXELS,
+    *,
+    detail: str = "auto",
+    image_count: int = 1,
+    budget_mode: str = "auto",
+) -> PreparedImage:
     """An image as Inkling 2 takes it; the encoder reads its zero padding as -1."""
     from PIL import Image
 
     try:
+        fixed_tokens = None
+        if budget_mode == "fixed" or detail in ("low", "high"):
+            max_tokens = max(1, max_patches(max_pixels) // (MERGE * MERGE))
+            if budget_mode == "fixed" or detail == "high":
+                fixed_tokens = max_tokens
+            else:
+                fixed_tokens = min(256, max_tokens)
+            if image_count > 1:
+                fixed_tokens = max(
+                    min(256, max_tokens), min(fixed_tokens, max_tokens // image_count)
+                )
         decoded, (height, width) = _open(
-            payload, lambda height, width: inkling_size(height, width, max_pixels)
+            payload,
+            lambda h, w: inkling_size(h, w, max_pixels, max_tokens_override=fixed_tokens),
         )
         with decoded:
             if _upright(decoded):
@@ -321,6 +395,17 @@ def prepare_inkling(payload: bytes, max_pixels: int = MAX_PIXELS) -> PreparedIma
             # Resized before it is composited, so that the squares keep their 8 pixels.
             transparent = decoded.has_transparency_data
             image = decoded.convert("RGBA" if transparent else "RGB")
+            if fixed_tokens is None:
+                budget = adaptive_inkling_tokens(
+                    image,
+                    max_pixels,
+                    detail=detail,
+                    image_count=image_count,
+                    mode=budget_mode,
+                )
+                height, width = inkling_size(
+                    image.height, image.width, max_pixels, max_tokens_override=budget
+                )
             if (image.height, image.width) != (height, width):
                 image = image.resize((width, height), Image.Resampling.BILINEAR)
             if transparent:
@@ -443,33 +528,59 @@ class ImageCache:
     BUDGET_BYTES = 256 * 1024 * 1024
     DESCRIPTIONS = 4096
 
-    def __init__(self, preparation=prepare, max_pixels=MAX_PIXELS):
+    def __init__(self, preparation=prepare, max_pixels=MAX_PIXELS, budget_mode="auto"):
         self._prepare = preparation
         self._max_pixels = max_pixels
+        self._budget_mode = budget_mode
         self._lock = threading.Lock()
         self._entries = LRUCache(self.BUDGET_BYTES)
         self._descriptions = LRUCache(self.DESCRIPTIONS)
 
     @staticmethod
-    def key(url: str) -> bytes:
-        return hashlib.sha256(url.encode("utf-8", "surrogatepass")).digest()
+    def key(
+        url: str,
+        detail: str = "auto",
+        image_count: int = 1,
+        budget_mode: str = "auto",
+    ) -> bytes:
+        h = hashlib.sha256(url.encode("utf-8", "surrogatepass"))
+        if detail != "auto" or image_count != 1 or budget_mode != "auto":
+            h.update(f"\0{detail}\0{image_count}\0{budget_mode}".encode("ascii"))
+        return h.digest()
 
-    def prepare(self, url: str, key=None) -> PreparedImage:
-        key = key or self.key(url)
+    def prepare(
+        self, url: str, key=None, *, detail: str = "auto", image_count: int = 1
+    ) -> PreparedImage:
+        key = key or self.key(url, detail, image_count, self._budget_mode)
         with self._lock:
             prepared = self._entries.get(key)
-        prepared = prepared or self._prepare(decode_data_url(url), self._max_pixels)
+        if prepared is None:
+            raw = decode_data_url(url)
+            if self._prepare is prepare_inkling:
+                prepared = self._prepare(
+                    raw,
+                    self._max_pixels,
+                    detail=detail,
+                    image_count=image_count,
+                    budget_mode=self._budget_mode,
+                )
+            else:
+                prepared = self._prepare(raw, self._max_pixels)
         with self._lock:
             self._entries.put(key, prepared, len(prepared.pixels))
             self._descriptions.put(key, replace(prepared, pixels=b""), 1)
         return prepared
 
-    def describe(self, url: str) -> PreparedImage:
+    def describe(
+        self, url: str, *, detail: str = "auto", image_count: int = 1
+    ) -> PreparedImage:
         """The prepared image without its pixels, which the cache remembers longer."""
-        key = self.key(url)
+        key = self.key(url, detail, image_count, self._budget_mode)
         with self._lock:
             described = self._descriptions.get(key)
-        return described or replace(self.prepare(url, key), pixels=b"")
+        return described or replace(
+            self.prepare(url, key, detail=detail, image_count=image_count), pixels=b""
+        )
 
     def stats(self) -> dict:
         with self._lock:
